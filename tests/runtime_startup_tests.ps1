@@ -1,0 +1,104 @@
+param([switch]$RemovalOnly)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$runtime=Join-Path $PSScriptRoot '../mods/liquid-glass-taskbar/runtime'
+$script=Join-Path $runtime 'startup.ps1'
+$script:checks=0
+function Check([bool]$value,[string]$what){ ++$script:checks; if(!$value){throw "FAIL startup: $what"} }
+# Load only the removal function and stand in for the elevated boundary and filesystem.
+function Test-LgStartupRemoval {
+    $tokens=$null; $errors=$null
+    $ast=[System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors)
+    Check (!$errors.Count) 'startup parses'
+    $remove=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Remove-LgStartup'},$false)
+    . ([scriptblock]::Create($remove.Extent.Text))
+    $shortcutPath='shortcut'; $consentPath='consent'
+    $sim=@{status='task: Ready (Liquid Glass DWM)';exit=1;events=[Collections.Generic.List[string]]::new()}
+    $dwmStartup={param($Action) $sim.events.Add($Action); $sim.status}
+    function Invoke-LgDwmElevated([string[]]$arguments) { $sim.events.Add($arguments -join ' '); $sim.exit }
+    function Test-Path([string]$LiteralPath) { $LiteralPath -in $shortcutPath,$consentPath }
+    function Remove-Item([string]$LiteralPath) { $sim.events.Add("delete $LiteralPath") }
+    function Write-LgStartupLog([string]$text) { $sim.events.Add($text) }
+    $message=$null
+    try { Remove-LgStartup | Out-Null } catch { $message=$_.Exception.Message }
+    Check ($message -like '*partial removal*exit 1*retained*') 'failed DWM removal reports partial removal'
+    Check (($sim.events -join '|') -like 'status|-Action remove|startup: partial removal:*') 'failure stops before deleting local state'
+    $sim.events.Clear(); $sim.exit=0
+    $out=Remove-LgStartup
+    Check ($out -like 'startup: removed*') 'successful DWM removal reports success'
+    Check (($sim.events -join '|') -like 'status|-Action remove|delete shortcut|delete consent|removed:*') 'DWM removal precedes both local deletions'
+    $sim.events.Clear(); $sim.status='task: not installed'
+    Remove-LgStartup | Out-Null
+    Check (($sim.events -join '|') -like 'status|delete shortcut|delete consent|removed:*') 'an absent DWM task skips elevation'
+}
+Test-LgStartupRemoval
+if($RemovalOnly){ "PASS runtime_startup removal checks=$script:checks"; return }
+# Everything goes to a scratch tree: a fake build, a fake Startup folder and a fake state folder.
+$root=Join-Path ([IO.Path]::GetTempPath()) ('lg-startup-test-'+[guid]::NewGuid().ToString('N'))
+$build=Join-Path $root 'build'; $startup=Join-Path $root 'Startup'; $state=Join-Path $root 'state'
+New-Item -ItemType Directory -Path $build,$startup | Out-Null
+Set-Content -LiteralPath (Join-Path $build 'taskbar_runtime.dll') 'dll v1'; Set-Content -LiteralPath (Join-Path $build 'session_host.exe') 'host v1'
+# startup.ps1 runs here as a copy in the scratch tree, beside a stub dwm_startup.ps1. The real one reads and, for
+# -Action remove, removes the development PC's DWM fake glass task with elevation. A test run removed the
+# live task on 2026-12-03. The stub reports no task and refuses anything else.
+$sandRuntime=Join-Path $root 'mods/liquid-glass-taskbar/runtime'; $sandDwm=Join-Path $root 'mods/liquid-glass-dwm/adapter'
+New-Item -ItemType Directory -Path $sandRuntime,$sandDwm | Out-Null
+Copy-Item -LiteralPath $script -Destination $sandRuntime
+Set-Content -LiteralPath (Join-Path $sandDwm 'dwm_startup.ps1') -Value @(
+    'param([string]$Action=''status'',[Parameter(ValueFromRemainingArguments)]$Rest)',
+    'if($Action -eq ''status''){ ''task: not installed''; ''switch: (test stub)''; return }',
+    'throw "test stub: dwm_startup.ps1 -Action $Action is never run by the tests"')
+$realScript=$script; $script=Join-Path $sandRuntime 'startup.ps1'
+$common=@{StartupDirectory=$startup;StateDirectory=$state}
+$consent=@{ExclusiveDiagnosticsOwner=$true;AllowWholeTaskbarCaptureExclusion=$true;AllowNativeBackgroundReplacement=$true}
+$link=Join-Path $startup 'Liquid Glass Taskbar.lnk'
+try {
+    $text=Get-Content -Raw -LiteralPath $realScript
+    foreach($word in 'schtasks','Register-ScheduledTask','New-Service','sc.exe','CurrentVersion\Run','HKCU:','HKLM:','Set-ItemProperty','New-ItemProperty'){
+        Check (!$text.Contains($word)) "startup.ps1 must not contain $word"
+    }
+    # Refusals write nothing.
+    foreach($missing in @(@{},@{ExclusiveDiagnosticsOwner=$true;AllowWholeTaskbarCaptureExclusion=$true})){
+        $threw=$false
+        try{ & $script -Action install -RuntimeDirectory $build @common @missing | Out-Null }catch{ $threw=$_.Exception.Message -like 'Start at sign-in saves your consent*' }
+        Check $threw 'install without all three consent switches is refused'
+    }
+    Check (!(Test-Path -LiteralPath $link) -and !(Test-Path -LiteralPath $state)) 'a refused install writes nothing'
+    $threw=$false; try{ & $script -Action install -RuntimeDirectory (Join-Path $root 'nobuild') @common @consent | Out-Null }catch{ $threw=$true }
+    Check $threw 'install without a build is refused'
+    Check ((& $script -Action status @common)[1] -eq 'consent: none saved') 'status before install'
+    Check ((& $script -Action status @common) -contains '  switch: (test stub)') 'status reads the stub dwm_startup.ps1, never the real one'
+    & $script -Action launch @common -DryRun | Out-Null
+    Check ((Get-Content -LiteralPath (Join-Path $state 'startup-log.txt') -Raw) -match 'launch refused: no saved consent') 'launch without consent is refused and logged'
+
+    # Install.
+    $out=& $script -Action install -RuntimeDirectory $build -FramesPerSecond 60 @common @consent
+    Check ($out[0] -like 'startup: installed*') 'install reports success'
+    Check (Test-Path -LiteralPath $link) 'shortcut created'
+    $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
+    Check ($shortcut.Arguments -like "*-File `"$script`" -Action launch*" -or $shortcut.Arguments -like "*startup.ps1`" -Action launch*") 'shortcut runs launch'
+    Check ($shortcut.Arguments -like '*-WindowStyle Hidden*') 'shortcut runs hidden'
+    $saved=Get-Content -Raw -LiteralPath (Join-Path $state 'consent.json') | ConvertFrom-Json
+    Check ($saved.exclusive_diagnostics_owner -and $saved.whole_taskbar_capture_exclusion -and $saved.native_background_replacement) 'all three consents saved'
+    Check ($saved.dll_sha256 -eq (Get-FileHash (Join-Path $build 'taskbar_runtime.dll')).Hash) 'consent is tied to the build'
+    Check ((& $script -Action status @common)[1] -like '*build matches*') 'status after install'
+    $dry=& $script -Action launch @common -DryRun
+    Check ("$dry" -like 'would start: always_on.ps1*-Action start*-AllowNativeBackgroundReplacement True*-ExclusiveDiagnosticsOwner True*-FramesPerSecond 60*') 'launch would start the keeper with the saved consent'
+
+    # A changed build needs consent again.
+    Set-Content -LiteralPath (Join-Path $build 'taskbar_runtime.dll') 'dll v2'
+    Check ((& $script -Action status @common)[1] -like '*changed or missing*') 'status notices a changed build'
+    & $script -Action launch @common -DryRun | Out-Null
+    Check ((Get-Content -LiteralPath (Join-Path $state 'startup-log.txt') -Raw) -match 'launch refused: the build .* changed') 'launch refuses a changed build'
+
+    # Invalid consent.
+    Set-Content -LiteralPath (Join-Path $state 'consent.json') '{"schema":1,"exclusive_diagnostics_owner":false}'
+    Check ((& $script -Action status @common)[1] -like 'consent: invalid*') 'status reports invalid consent'
+
+    # Remove.
+    $out=& $script -Action remove @common
+    Check ("$out" -like 'startup: removed shortcut and consent*') 'remove reports what it removed'
+    Check (!(Test-Path -LiteralPath $link) -and !(Test-Path -LiteralPath (Join-Path $state 'consent.json'))) 'remove deletes shortcut and consent'
+    Check ("$(& $script -Action remove @common)" -like '*nothing (none present)*') 'remove twice is harmless'
+} finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+"PASS runtime_startup checks=$script:checks native_connections=0 real_startup_folder_touched=0"

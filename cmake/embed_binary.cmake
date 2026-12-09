@@ -1,0 +1,11 @@
+if(NOT DEFINED INPUT OR NOT DEFINED OUTPUT OR NOT DEFINED ARRAY_NAME)
+  message(FATAL_ERROR "INPUT, OUTPUT, and ARRAY_NAME are required")
+endif()
+
+file(READ "${INPUT}" bytes HEX)
+string(REGEX REPLACE "([0-9A-Fa-f][0-9A-Fa-f])" "0x\\1, " values "${bytes}")
+string(LENGTH "${bytes}" hex_length)
+math(EXPR byte_count "${hex_length} / 2")
+get_filename_component(output_directory "${OUTPUT}" DIRECTORY)
+file(MAKE_DIRECTORY "${output_directory}")
+file(WRITE "${OUTPUT}" "#pragma once\n\n#include <cstddef>\n#include <cstdint>\n\nnamespace liquid_glass::shaders {\n\ninline constexpr std::uint8_t ${ARRAY_NAME}[] = {${values}};\ninline constexpr std::size_t ${ARRAY_NAME}_size = ${byte_count}U;\n\n}  // namespace liquid_glass::shaders\n")

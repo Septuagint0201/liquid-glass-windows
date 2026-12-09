@@ -1,0 +1,274 @@
+{
+  "identities": [
+    {
+      "module": "udwm.dll",
+      "version": "10.0.22621.6060",
+      "time_stamp": 1342820643,
+      "image_size": 1482752,
+      "checksum": 1484064,
+      "sha256": "D6FF8192C2742839B1E83E1864674B5A7AA9C68C40C5EE41E5C6AF67BD9AE963"
+    },
+    {
+      "module": "udwm.dll",
+      "version": "10.0.22621.6199",
+      "time_stamp": 3785110068,
+      "image_size": 1482752,
+      "checksum": 1499045,
+      "sha256": "0DEB45FCA6E020F3D72B98D26EE1B43992675BF3A2BFDACC9741E4379E373DF2"
+    },
+    {
+      "module": "dwmcore.dll",
+      "version": "10.0.22621.6060",
+      "time_stamp": 1628125876,
+      "image_size": 4300800,
+      "checksum": 4334007,
+      "sha256": "15F28D178CCB443E936013B19632323AE04DA3F1C824D0BF5DE33BE2C9622181"
+    },
+    {
+      "module": "udwm.dll",
+      "version": "10.0.26100.4343",
+      "time_stamp": 39981695,
+      "image_size": 1306624,
+      "checksum": 1347202,
+      "sha256": "194AF585DBF9F35EDAF15437EDC4B50DB2C72EE0B09F7342D25FA2227165B8B1"
+    },
+    {
+      "module": "dwmcore.dll",
+      "version": "10.0.26100.4202",
+      "time_stamp": 3501282555,
+      "image_size": 4513792,
+      "checksum": 4552241,
+      "sha256": "641B041A65A8EF52919F7E039B2D8B5D8C31FEDDA57644DA5D7F815542A7694D"
+    }
+  ],
+  "dwmcore": [
+    {
+      "time_stamp": 1628125876,
+      "entries": {
+        "render_content": {
+          "rva": 501072,
+          "check": 16,
+          "bytes": "4053555657415641574881EC98000000"
+        },
+        "add_batch_command": {
+          "rva": 57040,
+          "check": 16,
+          "bytes": "48895C2410574883EC30488B02488BFA"
+        },
+        "set_effect_state": {
+          "rva": 589896,
+          "check": 18,
+          "bytes": "48895C2418565741564883EC404883793000"
+        },
+        "pixel_shader_create": {
+          "rva": 854672,
+          "check": 15,
+          "bytes": "488BC4488958084889681048897018"
+        },
+        "effect_factory_create": {
+          "rva": 197696,
+          "check": 20,
+          "bytes": "48895C240848896C24104889742418574883EC50"
+        },
+        "effect_delete": {
+          "rva": 197600,
+          "check": 15,
+          "bytes": "48895C2408574883EC208BFA488BD9"
+        },
+        "visual_get_hwnd": {
+          "rva": 1000976,
+          "check": 9,
+          "bytes": "33C0F64164407502C3"
+        },
+        "fill_rects_solid": {
+          "rva": 1240732,
+          "check": 16,
+          "bytes": "48895C2408488974241055574156488B"
+        },
+        "execute_blur": {
+          "rva": 229156,
+          "check": 19,
+          "bytes": "488BC4555356574154415541564157488D6888"
+        },
+        "current_visual": {
+          "rva": 870736,
+          "check": 12,
+          "bytes": "80B9581F000000741B80B959"
+        }
+      },
+      "offsets": {
+        "visual_parent_offset": 88,
+        "visual_content_offset": 256,
+        "visual_size_offset": 140,
+        "batch_context_device_context_offset": 16,
+        "pixel_shader_object_offset": 96,
+        "effect_brush_vtables": [
+          2901760,
+          2901768,
+          2905616,
+          2905648
+        ],
+        "brush_rendering_effect_vt": 2888408,
+        "current_visual_direct": false,
+        "set_state_on_effect": false
+      }
+    },
+    {
+      "time_stamp": 3501282555,
+      "entries": {
+        "render_content": {
+          "rva": 631616,
+          "check": 16,
+          "bytes": "48895C24205556574154415541564157"
+        },
+        "add_batch_command": {
+          "rva": 2045508,
+          "check": 16,
+          "bytes": "48895C2410574883EC308B4118488BFA"
+        },
+        "set_effect_state": {
+          "rva": 230464,
+          "check": 15,
+          "bytes": "40555356574156488DAC2480FDFFFF"
+        },
+        "pixel_shader_create": {
+          "rva": 1465384,
+          "check": 15,
+          "bytes": "488BC4488958084889681048897018"
+        },
+        "effect_factory_create": {
+          "rva": 820560,
+          "check": 15,
+          "bytes": "48895C24084C894424185556574154"
+        },
+        "effect_delete": {
+          "rva": 813792,
+          "check": 15,
+          "bytes": "48895C2408574883EC208BFA488BD9"
+        },
+        "visual_get_hwnd": {
+          "rva": 2064896,
+          "check": 9,
+          "bytes": "33C0F64168407502C3"
+        },
+        "fill_rects_solid": {
+          "rva": 1942332,
+          "check": 16,
+          "bytes": "48895C240855565741564157488BEC48"
+        },
+        "execute_blur": {
+          "rva": 1187884,
+          "check": 18,
+          "bytes": "488BC4488958205556574154415541564157"
+        },
+        "current_visual": {
+          "rva": 831104,
+          "check": 12,
+          "bytes": "80B9001F000000741280B901"
+        }
+      },
+      "offsets": {
+        "visual_parent_offset": 88,
+        "visual_content_offset": 248,
+        "visual_size_offset": 140,
+        "batch_context_device_context_offset": 16,
+        "pixel_shader_object_offset": 120,
+        "effect_brush_vtables": [
+          3239376,
+          3226928,
+          3239384
+        ],
+        "brush_rendering_effect_vt": 3226016,
+        "current_visual_direct": true,
+        "set_state_on_effect": true
+      }
+    }
+  ],
+  "udwm": [
+    {
+      "time_stamp": 1342820643,
+      "entries": {
+        "update_system_backdrop": {
+          "rva": 243076,
+          "check": 20,
+          "bytes": "48895C240848896C24104889742418574883EC40"
+        },
+        "backdrop_set_state": {
+          "rva": 199428,
+          "check": 20,
+          "bytes": "48895C2410574883EC20488BF944888118010000"
+        }
+      },
+      "offsets": {
+        "window_data_offset": 752,
+        "window_data_hwnd_offset": 40
+      }
+    },
+    {
+      "time_stamp": 3785110068,
+      "entries": {
+        "update_system_backdrop": {
+          "rva": 243076,
+          "check": 20,
+          "bytes": "48895C240848896C24104889742418574883EC40"
+        },
+        "backdrop_set_state": {
+          "rva": 199428,
+          "check": 20,
+          "bytes": "48895C2410574883EC20488BF944888118010000"
+        }
+      },
+      "offsets": {
+        "window_data_offset": 752,
+        "window_data_hwnd_offset": 40
+      }
+    },
+    {
+      "time_stamp": 39981695,
+      "entries": {
+        "update_system_backdrop": {
+          "rva": 63100,
+          "check": 15,
+          "bytes": "48895C24084889742410574883EC40"
+        },
+        "backdrop_set_state": {
+          "rva": 236376,
+          "check": 15,
+          "bytes": "48895C24104889742418574883EC30"
+        }
+      },
+      "offsets": {
+        "window_data_offset": 712,
+        "window_data_hwnd_offset": 40
+      }
+    }
+  ],
+  "wuceffects": [
+    {
+      "time_stamp": 3901255930,
+      "image_size": 327680,
+      "checksum": 326964,
+      "entries": {
+        "get_blur_params": {
+          "rva": 67792,
+          "check": 21,
+          "bytes": "488BC4488958084889681048897018488978204156"
+        }
+      },
+      "offsets": {}
+    },
+    {
+      "time_stamp": 3820795235,
+      "image_size": 380928,
+      "checksum": 365932,
+      "entries": {
+        "get_blur_params": {
+          "rva": 88864,
+          "check": 17,
+          "bytes": "48895C241048897C24184C897424204157"
+        }
+      },
+      "offsets": {}
+    }
+  ]
+}

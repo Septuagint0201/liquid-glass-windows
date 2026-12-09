@@ -1,0 +1,81 @@
+{
+  "version": 8,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "dev",
+      "displayName": "Developer build",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "LIQUID_GLASS_BUILD_TESTS": true,
+        "LIQUID_GLASS_VALIDATE_SHADERS": false
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release build",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/out/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "LIQUID_GLASS_BUILD_TESTS": true
+      }
+    },
+    {
+      "name": "shader-validation",
+      "displayName": "SM5 shader validation",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/shader-validation",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "LIQUID_GLASS_BUILD_TESTS": true,
+        "LIQUID_GLASS_VALIDATE_SHADERS": true
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "shader-validation",
+      "configurePreset": "shader-validation"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "shader-validation",
+      "configurePreset": "shader-validation",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

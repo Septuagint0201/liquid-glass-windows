@@ -1,0 +1,61 @@
+# CMake and IDE output
+/out/
+/build/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/compile_commands.json
+/.vs/
+/.vscode/
+/.idea/
+*.sln
+*.vcxproj*
+
+# Compiler and linker output
+*.obj
+*.o
+*.a
+*.lib
+*.exp
+*.ilk
+*.dll
+*.exe
+*.pdb
+*.cso
+
+# Local packages, symbol caches, and runtime evidence
+/artifacts/
+/packages/
+/symbols/
+/captures/
+/logs/
+*.etl
+*.dmp
+*.mp4
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.user
+*.local.json
+# Local patches built in on the owner's PC (the taskbar's streaming_detectors.local.hpp); never committed
+*.local.hpp
+/tools/toolchain.local.json
+/tools/release/scrub.local.txt
+
+# Nested Codex handoff repository (managed independently)
+/.handoff/
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Local agent instruction files
+AGENTS.md
+CLAUDE.md
+
+# Python bytecode caches
+__pycache__/

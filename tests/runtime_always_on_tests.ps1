@@ -1,0 +1,123 @@
+param([switch]$PolicyOnly)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$runtime=Join-Path $PSScriptRoot '../mods/liquid-glass-taskbar/runtime'
+. (Join-Path $runtime 'always_on_policy.ps1')
+$script:checks=0
+function Check([bool]$value,[string]$what){ ++$script:checks; if(!$value){throw "FAIL always_on: $what"} }
+
+# ---- how a session ended
+$e=Get-LgAlwaysOnEnd -StopRequested $true -Failure 'anything' -Output 'REBIND x'
+Check ($e.stop -and $e.reason -eq 'stop requested; the session failed: anything') 'a stop request wins over every other ending and keeps the failure'
+$e=Get-LgAlwaysOnEnd -StopRequested $true -Failure '' -Output "x`nSTOPPED on request; cleanup acknowledged"
+Check ($e.stop -and $e.reason -eq 'stop requested; cleanup acknowledged') 'a requested stop with confirmed cleanup'
+$e=Get-LgAlwaysOnEnd -StopRequested $true -Failure '' -Output 'STOPPED before attaching: a stop was requested'
+Check ($e.stop -and $e.reason -eq 'stop requested; no session had attached') 'a stop before attaching ends the keeper'
+$e=Get-LgAlwaysOnEnd -StopRequested $false -Failure 'Explorer exited; the controller stopped. Start a new session after fresh admission.' -Output ''
+Check (!$e.stop -and $e.reason -eq 'Explorer exited') 'Explorer exit asks for a new session'
+$e=Get-LgAlwaysOnEnd -StopRequested $false -Failure 'Known diagnostics consumer blocks runtime activation.' -Output ''
+Check (!$e.stop -and $e.reason -like 'failed: Known diagnostics consumer*') 'a refused admission is a failure with its message'
+$e=Get-LgAlwaysOnEnd -StopRequested $false -Failure '' -Output "session_finished cleanup=1`nREBIND session ended for a rebind; first fault: surface lost"
+Check (!$e.stop -and $e.reason -eq 'rebind after a fault: surface lost') 'rebind with a fault keeps the fault'
+$e=Get-LgAlwaysOnEnd -StopRequested $false -Failure '' -Output "x`nREBIND session ended for a rebind"
+Check (!$e.stop -and $e.reason -like 'rebind (*') 'rebind without a fault'
+$e=Get-LgAlwaysOnEnd -StopRequested $false -Failure '' -Output "x`nPASS bounded native runtime rendering and acknowledged cleanup"
+Check ($e.stop -and $e.reason -eq 'session stopped by a command') 'a clean stop by command ends the keeper'
+$e=Get-LgAlwaysOnEnd -StopRequested $false -Failure '' -Output "session_stop_commanded=0`nENDED the runtime ended the session by itself, with no stop asked; the session host's longest pause: 1529384 ms"
+Check (!$e.stop -and $e.paused -and $e.reason -like 'the runtime let go while the session host was paused 1529 s*') 'an end while the host was paused (sleep) asks for a new session and is a pause'
+$e=Get-LgAlwaysOnEnd -StopRequested $false -Failure '' -Output "x`nENDED the runtime ended the session by itself, with no stop asked; the session host's longest pause: 2000 ms"
+Check (!$e.stop -and !$e.paused -and $e.reason -eq 'the runtime ended the session by itself') 'an end with no pause over 2 s asks for a new session and counts as early'
+$e=Get-LgAlwaysOnEnd -StopRequested $false -Failure '' -Output "x`nENDED the runtime ended the session by itself, with no stop asked; the session host's longest pause: ? ms"
+Check (!$e.stop -and !$e.paused) 'an end with an unknown pause is not a pause'
+$e=Get-LgAlwaysOnEnd -StopRequested $true -Failure '' -Output "x`nENDED the runtime ended the session by itself, with no stop asked; the session host's longest pause: 5000 ms"
+Check ($e.stop -and !$e.paused -and $e.reason -eq 'stop requested; cleanup acknowledged') 'a stop request wins over an unasked end'
+$e=Get-LgAlwaysOnEnd -StopRequested $false -Failure '' -Output ''
+Check (!$e.stop -and $e.reason -eq 'session ended without a result') 'no result is not a stop'
+
+# ---- delays
+$keeper=Get-Content -Raw -LiteralPath (Join-Path $runtime 'always_on.ps1')
+$delays=@(5,15,60,300,900)
+$early=0; $seen=@()
+foreach($i in 1..5){ $r=Get-LgAlwaysOnRetry -EarlyEnds $early -LivedSeconds 20 -HealthySeconds 600 -Delays $delays; Check (!$r.give_up) "early end $i still retries"; $seen+=$r.delay; $early=$r.early_ends }
+Check (($seen -join ',') -eq '5,15,60,300,900') 'delays are used in order'
+$r=Get-LgAlwaysOnRetry -EarlyEnds $early -LivedSeconds 20 -HealthySeconds 600 -Delays $delays
+Check ($r.give_up -and $r.early_ends -eq 5) 'the sixth early end in a row gives up'
+$r=Get-LgAlwaysOnRetry -EarlyEnds $early -LivedSeconds 600 -HealthySeconds 600 -Delays $delays
+Check (!$r.give_up -and $r.delay -eq 5 -and $r.early_ends -eq 1) 'a healthy session puts the delay back to the first'
+$r=Get-LgAlwaysOnRetry -EarlyEnds 3 -LivedSeconds 599.9 -HealthySeconds 600 -Delays $delays
+Check (!$r.give_up -and $r.delay -eq 300 -and $r.early_ends -eq 4) 'just under healthy counts as early'
+$r=Get-LgAlwaysOnRetry -EarlyEnds 1 -LivedSeconds 1 -HealthySeconds 600 -Delays @(7)
+Check $r.give_up 'a single delay allows one retry'
+
+# ---- housekeeping
+Check ((Get-LgAlwaysOnEvidence -Output "x`nRuntime active session=abc; no time limit. Evidence: C:\out\verify\native-canary\20261117-1`ny") -eq 'C:\out\verify\native-canary\20261117-1') 'evidence folder is read from the session line'
+Check ($null -eq (Get-LgAlwaysOnEvidence -Output 'failed before any session')) 'no evidence line, no folder'
+$p=Get-LgAlwaysOnPrune -Folders @('a','b','c','d') -Keep 3
+Check (($p.delete -join ',') -eq 'a' -and ($p.keep -join ',') -eq 'b,c,d') 'the oldest folder beyond the limit is deleted'
+$p=Get-LgAlwaysOnPrune -Folders @('a','b') -Keep 3
+Check ($p.delete.Count -eq 0 -and ($p.keep -join ',') -eq 'a,b') 'nothing is deleted under the limit'
+$scratch=Join-Path ([IO.Path]::GetTempPath()) ('lg-evidence-test-'+[guid]::NewGuid().ToString('N'))
+$root=Join-Path $scratch 'repo/out/verify/native-canary'
+$outside=Join-Path $scratch 'other/out/verify/native-canary'
+$id='20261203-010203-456'; $unmarked='20261203-010203-457'; $redirect='20261203-010203-458'
+$run=Join-Path $root $id; $otherRun=Join-Path $outside $id
+$junction=Join-Path $root $redirect; $nested=Join-Path $run 'linked'; $linkedRoot=Join-Path $scratch 'linked-root'
+try {
+    New-Item -ItemType Directory -Path $run,$otherRun,(Join-Path $root $unmarked) | Out-Null
+    Check ((Get-LgAlwaysOnEvidenceFolder $root $id) -eq $run) 'a direct run ID resolves beneath the owned root'
+    Check (!(Get-LgAlwaysOnEvidenceFolder $root $otherRun)) 'a ledger path from a different checkout is ignored'
+    Check (!(Get-LgAlwaysOnEvidenceFolder $root "../$id")) 'a traversal entry is ignored'
+    Check (!(Get-LgAlwaysOnEvidenceFolder $root '20261203-010203-459')) 'a missing run is ignored'
+    Check (!(Test-LgAlwaysOnEvidenceMarker (Join-Path $root $unmarked) 'keeper A')) 'an unmarked run cannot be pruned'
+    Set-LgAlwaysOnEvidenceMarker $run 'keeper A'
+    Check (Test-LgAlwaysOnEvidenceMarker $run 'keeper A') 'a run marked by this keeper is recognised'
+    Check (!(Test-LgAlwaysOnEvidenceMarker $run 'keeper B')) 'another keeper cannot prune the run'
+    Copy-Item -LiteralPath (Get-LgAlwaysOnEvidenceMarker $run) -Destination (Get-LgAlwaysOnEvidenceMarker $otherRun)
+    Check (!(Test-LgAlwaysOnEvidenceMarker $otherRun 'keeper A')) 'copying a marker does not confer ownership'
+    Check (Test-LgAlwaysOnPlainTree $run) 'ordinary evidence descendants are accepted'
+    New-Item -ItemType Junction -Path $junction,$nested -Target $otherRun | Out-Null
+    New-Item -ItemType Junction -Path $linkedRoot -Target $root | Out-Null
+    Check (!(Get-LgAlwaysOnEvidenceFolder $root $redirect)) 'a junction run is ignored'
+    Check (!(Get-LgAlwaysOnEvidenceFolder $linkedRoot $id)) 'a junction in the evidence root is ignored'
+    Check (!(Test-LgAlwaysOnPlainTree $run)) 'a run with a junction inside is ignored'
+} finally {
+    foreach($path in $nested,$junction,$linkedRoot){if([IO.Directory]::Exists($path)){[IO.Directory]::Delete($path)}}
+    if([IO.Directory]::Exists($scratch)){[IO.Directory]::Delete($scratch,$true)}
+}
+if($PolicyOnly){ "PASS runtime_always_on policy checks=$script:checks"; return }
+
+# ---- script boundaries: nothing that starts by itself, consent on every start
+$keeper=Get-Content -Raw -LiteralPath (Join-Path $runtime 'always_on.ps1')
+foreach($word in 'schtasks','Register-ScheduledTask','New-Service','sc.exe','CurrentVersion\Run','HKCU:','HKLM:',('Programs'+[char]92+'Startup'),"GetFolderPath('Startup')",'.lnk','Set-ItemProperty','New-ItemProperty'){
+    Check (!$keeper.Contains($word)) "always_on.ps1 must not contain $word"
+}
+Check ($keeper -match '-Unbounded -RebindChild') 'the keeper uses the unbounded session'
+Check ($keeper -match '-StopRequestPath \$stopPath') 'the keeper passes its stop request to the session'
+Check ($keeper -match 'if\(\$end\.paused\)\{\[math\]::Max\(\$lived,\$HealthySeconds\)\}') 'an end while the host was paused counts as a healthy session'
+$runText=Get-Content -Raw -LiteralPath (Join-Path $runtime 'run.ps1')
+Check ($runText -match "\`$Unbounded -and \`$final\.Success -and \`$text -match '\(\?m\)\^session_stop_commanded=0") 'run.ps1 says ENDED only for an unbounded clean end with no stop asked'
+foreach($missing in @(@{},@{ExclusiveDiagnosticsOwner=$true;AllowWholeTaskbarCaptureExclusion=$true},@{AllowWholeTaskbarCaptureExclusion=$true;AllowNativeBackgroundReplacement=$true})){
+    $state=Join-Path ([IO.Path]::GetTempPath()) ('lg-always-on-test-'+[guid]::NewGuid().ToString('N'))
+    $threw=$false
+    try{ & (Join-Path $runtime 'always_on.ps1') -Action start -RuntimeDirectory 'C:\nowhere' -StateDirectory $state @missing | Out-Null }catch{ $threw=$_.Exception.Message -like 'Always-on needs the same three consent switches*' }
+    Check $threw 'start without all three consent switches is refused'
+    Check (!(Test-Path -LiteralPath $state)) 'a refused start writes nothing'
+}
+$state=Join-Path ([IO.Path]::GetTempPath()) ('lg-always-on-test-'+[guid]::NewGuid().ToString('N'))
+Check ((& (Join-Path $runtime 'always_on.ps1') -Action status -StateDirectory $state) -eq 'always-on: never started') 'status without state'
+Check ((& (Join-Path $runtime 'always_on.ps1') -Action stop -StateDirectory $state) -eq 'always-on: not running') 'stop without a keeper'
+Check (!(Test-Path -LiteralPath $state)) 'status and stop write nothing'
+
+# ---- launcher: unbounded is a plain session only
+$run=Join-Path $runtime 'run.ps1'
+foreach($extra in @(@{RelaunchOnRebind=$true},@{RequireSteadyProgress=$true},@{ExerciseControls=$true},@{Mode='owner-loss'},@{AutoHideExperiment=$true},@{DualDisplayExperiment=$true},@{HighRefreshExperiment=$true})){
+    $threw=$false
+    try{ & $run -Unbounded @extra | Out-Null }catch{ $threw=$_.Exception.Message -eq 'Unbounded needs a plain review session without experiments' }
+    Check $threw "Unbounded with $($extra.Keys) is refused before admission"
+}
+foreach($case in @(@{StopRequestPath='C:\nowhere\stop.request'},@{Unbounded=$true;StopRequestPath='stop.request'})){
+    $threw=$false
+    try{ & $run @case | Out-Null }catch{ $threw=$_.Exception.Message -eq 'StopRequestPath must be absolute and is for unbounded sessions' }
+    Check $threw "a stop request path with $($case.Keys -join ', ') is refused before admission"
+}
+"PASS runtime_always_on checks=$script:checks native_connections=0"
