@@ -29,6 +29,7 @@
 #include <tlhelp32.h>
 #include <knownfolders.h>
 #include <unknwn.h>
+#include <bcrypt.h>
 #undef GetCurrentTime
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
@@ -39,6 +40,7 @@
 #include "control_channel.hpp"
 #include "surface_families.hpp"
 #include "look_keys.hpp"
+#include "pins_table.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -127,6 +129,56 @@ static bool event_exists(wchar_t const* name,bool* set=nullptr) {
     if(set) *set=WaitForSingleObject(e,0)==WAIT_OBJECT_0;
     CloseHandle(e); return true;
 }
+// The DWM part's pins (2026-12-13): Windows' own udwm.dll and dwmcore.dll against this release's pin table, by SHA-256
+// as the launcher checks them before each attach. After a Windows update the launcher refuses ("matches no pin"), but
+// says so only in the administrators-only DWM log; this lets the panel say why the DWM part stays out. Returns the
+// files no pin matches ("udwm.dll 10.0.26100.10248"), or nothing when both match or a file cannot be read. Hashed again
+// only when a file's time or size changes.
+static std::string file_sha256(std::wstring const& path) {
+    const HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+    if(f==INVALID_HANDLE_VALUE) return {};
+    BCRYPT_ALG_HANDLE alg{}; BCRYPT_HASH_HANDLE h{}; std::string out;
+    if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)==0 && BCryptCreateHash(alg,&h,nullptr,0,nullptr,0,0)==0) {
+        std::vector<unsigned char> buf(1<<16); DWORD n{}; bool ok=true, read=true;
+        while((read=ReadFile(f,buf.data(),DWORD(buf.size()),&n,nullptr)) && n) if(BCryptHashData(h,buf.data(),n,0)!=0) { ok=false; break; }
+        unsigned char digest[32];
+        if(ok && read && BCryptFinishHash(h,digest,32,0)==0) { char hex[65]; for(int i=0;i<32;++i) snprintf(hex+2*i,3,"%02X",digest[i]); out=hex; }
+    }
+    if(h) BCryptDestroyHash(h);
+    if(alg) BCryptCloseAlgorithmProvider(alg,0);
+    CloseHandle(f); return out;
+}
+static std::wstring dwm_unpinned() {
+    static std::wstring seen_key, seen;
+    wchar_t sys[MAX_PATH]{}; if(!GetSystemDirectoryW(sys,MAX_PATH)) return {};
+    std::wstring key;
+    for(auto module:lg_dwm::k_pinned_modules) {
+        WIN32_FILE_ATTRIBUTE_DATA a{}; if(!GetFileAttributesExW((std::wstring(sys)+L"\\"+module).c_str(),GetFileExInfoStandard,&a)) return {};
+        key+=std::to_wstring(a.ftLastWriteTime.dwHighDateTime)+L"."+std::to_wstring(a.ftLastWriteTime.dwLowDateTime)+L"."+std::to_wstring(a.nFileSizeLow)+L";";
+    }
+    if(key==seen_key) return seen;
+    std::wstring out;
+    for(auto module:lg_dwm::k_pinned_modules) {
+        const std::wstring path=std::wstring(sys)+L"\\"+module;
+        const auto hash=file_sha256(path); if(hash.empty()) return {};
+        bool pinned=false;
+        for(auto const& pin:lg_dwm::k_pins) if(!_wcsicmp(pin.module,module) && hash==pin.sha256) { pinned=true; break; }
+#if defined(LG_PIN_TEST) && LG_PIN_TEST == 1
+        if(!_wcsicmp(module,L"udwm.dll")) pinned=false; // build.ps1 -PinTest: as after a Windows update (never shipped)
+#endif
+        if(pinned) continue;
+        std::wstring version;
+        DWORD ignored{}; const DWORD size=GetFileVersionInfoSizeW(path.c_str(),&ignored);
+        std::vector<unsigned char> info(size);
+        VS_FIXEDFILEINFO* v{}; UINT len{};
+        if(size && GetFileVersionInfoW(path.c_str(),0,size,info.data()) && VerQueryValueW(info.data(),L"\\",reinterpret_cast<void**>(&v),&len) && v)
+            version=L" "+std::to_wstring(HIWORD(v->dwFileVersionMS))+L"."+std::to_wstring(LOWORD(v->dwFileVersionMS))+L"."+std::to_wstring(HIWORD(v->dwFileVersionLS))+L"."+std::to_wstring(LOWORD(v->dwFileVersionLS));
+        out+=(out.empty() ? L"" : L", ")+std::wstring(module)+version;
+    }
+    seen_key=key; seen=out;
+    if(!out.empty()) log_line(L"DWM files with no pin in this release: "+out);
+    return out;
+}
 static std::wstring known_folder(KNOWNFOLDERID const& id) {
     PWSTR path=nullptr; std::wstring out;
     if(SUCCEEDED(SHGetKnownFolderPath(id,0,nullptr,&path))) out=path;
@@ -152,6 +204,7 @@ struct State {
     std::vector<std::wstring> shell_last;                           // each host's last reason, in the same order
     bool shell_supervisor{};
     bool dwm_on{true}, dwm_in{}, dwm_blind{}, title_bars{true};
+    std::wstring dwm_unpinned; // Windows' DWM files no pin of this release matches (dwm_unpinned()), read while the DWM part is out
     // The DWM page (S6): the fake glass's look and rules as saved (dwm-look.txt, dwm-rules.txt), and its helper.
     std::wstring dwm_blur, dwm_frost; std::vector<std::wstring> dwm_rules; bool dwm_helper{};
     // The About page (S7): what the consent names.
@@ -271,6 +324,7 @@ static State read_state() {
     const auto dwm=read_file(g_data+L"\\dwm.txt"); s.dwm_on=dwm.find("off")==std::string::npos;
     s.title_bars=read_file(g_data+L"\\dwm-title-bars.txt").find("off")==std::string::npos;
     s.dwm_in=event_exists(L"Local\\LiquidGlassDwm.Refresh"); event_exists(L"Local\\LiquidGlassDwm.Blind",&s.dwm_blind);
+    if(s.dwm_installed && s.dwm_on && !s.dwm_in) s.dwm_unpinned=dwm_unpinned();
     read_dwm_files(s);
     // The icon's state (tray-panel-s1, section 2).
     if(s.keeper_alive) g_sign_in_until=0;
@@ -286,7 +340,7 @@ static State read_state() {
         if(!problem.empty()) { s.icon=IconState::attention; s.tip=std::wstring(lg_text::tip_attention)+problem; }
         else if(starting) { s.icon=IconState::starting; s.tip=lg_text::tip_starting; }
         else { s.icon=IconState::on; s.tip=lg_text::tip_on; }
-        if(s.dwm_installed && s.dwm_on && !s.dwm_in) s.note=lg_text::dwm_next_sign_in;
+        if(s.dwm_installed && s.dwm_on && !s.dwm_in) s.note=s.dwm_unpinned.empty() ? lg_text::dwm_next_sign_in : lg_text::dwm_unpinned;
     } else if(s.phase==L"native") { s.icon=IconState::attention; s.tip=std::wstring(lg_text::tip_attention)+lg_text::gave_up; }
     else if(s.phase==L"failed") { s.icon=IconState::attention; s.tip=std::wstring(lg_text::tip_attention)+lg_text::keeper_failed; }
     else if(s.phase==L"stopped" && s.reason.rfind(L"stop requested",0)==0) { s.icon=IconState::paused; s.tip=lg_text::tip_paused; }
@@ -740,7 +794,8 @@ static std::vector<std::pair<std::wstring,std::wstring>> status_sections(State c
     std::wstring dwm;
     if(!s.dwm_installed) dwm=t::st_not_installed;
     else dwm=std::wstring(t::st_dwm_switch)+(s.dwm_on ? t::on_word : t::off_word)+t::st_dwm_titles+(s.title_bars ? t::on_word : t::off_word)
-        +L"\n"+t::st_dwm_in+(s.dwm_in ? t::yes_word : t::no_word)+(s.dwm_blind ? t::st_dwm_blind : L"");
+        +L"\n"+t::st_dwm_in+(s.dwm_in ? t::yes_word : t::no_word)+(s.dwm_blind ? t::st_dwm_blind : L"")
+        +(s.dwm_unpinned.empty() ? std::wstring() : t::st_dwm_unpinned+s.dwm_unpinned);
     out.emplace_back(t::card_dwm,dwm);
     out.emplace_back(t::card_sign_in,std::wstring(s.shortcut ? t::on_cap : t::off_cap)+(s.consent ? t::st_consent_saved+std::to_wstring(s.consent_fps)+t::st_fps : std::wstring(t::st_not_set_up)));
     return out;

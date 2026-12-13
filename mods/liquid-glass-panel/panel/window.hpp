@@ -640,6 +640,7 @@ static void apply_dwm(View const& v) {
     // The state, from the files and the adapter's events.
     std::wstring state=std::wstring(lg_text::dwm_s_switch)+(s.dwm_on ? lg_text::on_word : lg_text::off_word)+lg_text::dwm_s_in+(s.dwm_in ? lg_text::yes_word : lg_text::no_word);
     if(s.dwm_in && s.dwm_blind) state+=lg_text::dwm_s_blind;
+    if(!s.dwm_in && !s.dwm_unpinned.empty()) state+=lg_text::dwm_s_unpinned+s.dwm_unpinned+lg_text::dwm_s_unpinned_end;
     state+=L"\n"+std::wstring(lg_text::dwm_s_titles)+(s.title_bars ? lg_text::on_word : lg_text::off_word)+lg_text::dwm_s_helper+(s.dwm_helper ? lg_text::dwm_s_running : lg_text::dwm_s_not_running);
     state+=L"\n"+std::wstring(lg_text::dwm_s_look)+(s.dwm_blur.empty() ? L"4" : s.dwm_blur)+lg_text::dwm_s_frost+(s.dwm_frost.empty() ? L"15" : s.dwm_frost)+(s.dwm_blur.empty() && s.dwm_frost.empty() ? lg_text::dwm_s_defaults : L"");
     state+=L"\n"+std::wstring(lg_text::dwm_s_rules)+std::to_wstring(s.dwm_rules.size());

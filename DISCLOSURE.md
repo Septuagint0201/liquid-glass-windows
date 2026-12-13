@@ -1,6 +1,6 @@
 # Disclosure: what Liquid Glass runs, where, and what it touches
 
-**Version:** 0.2.1-preview.1 (public source preview). **Written:** 2026-12-04, updated 2026-12-13, for the exported source and the
+**Version:** 0.2.2-preview.1 (public source preview). **Written:** 2026-12-04, updated 2026-12-14, for the exported source and the
 builds made from it by `tools/release/build.ps1`.
 
 Liquid Glass draws glass on Windows 11's own shell: the taskbar and its menus, Start, Search, Quick Settings, the
@@ -29,9 +29,11 @@ number of functions in `dwmcore.dll`, `udwm.dll` and `wuceffects.dll` (DWM's eff
 
 - **Windows build.** The taskbar and shell glass run only on Windows builds 22631, 26100, 26200 and 26300
   (23H2 to 26H2) and refuse every other build.
-- **DWM: exact files only.** The adapter carries a pin for every published build of the three DWM files it touches
-  (time stamp, size, checksum, SHA-256, the bytes at each hook). The launcher checks the files on disk; the adapter
-  checks every pinned byte in memory before it writes one. Any mismatch: it does nothing and unloads.
+- **DWM: exact files only.** The adapter carries a pin for each build of the three DWM files it touches (time stamp,
+  size, checksum, SHA-256, the bytes at each hook): every build published by 2026-12-04, and 26100.10248. The
+  launcher checks the files on disk; the adapter checks every pinned byte in memory before it writes one. Any
+  mismatch: it does nothing and unloads. After a Windows update brings files with no pin, the DWM part stays out
+  until a release carries their pins; the panel compares the same files with the same pins and says so.
 - **No guessing.** Addresses come only from these pins, read offline from Microsoft's public symbols with
   `mods/liquid-glass-dwm/pins/`. Nothing is searched for in memory at run time.
 - **After a DWM crash** with the adapter in, the launcher refuses to attach again until you clear the record
@@ -60,11 +62,11 @@ number of functions in `dwmcore.dll`, `udwm.dll` and `wuceffects.dll` (DWM's eff
 |---|---|
 | `%LOCALAPPDATA%\LiquidGlass\` | Your style, profiles and switches (`style.txt`, `profiles\`, `surfaces.txt`, `dwm*.txt`); the keeper's state, log and saved consent (`always-on\`); the shell glass logs (`always-on\shell-glass\`). |
 | `%LOCALAPPDATA%\LiquidGlass\dumps\` | If the taskbar's thread stops answering for 5 seconds: one minidump of Explorer per session (every thread's stack, the loaded modules and handles; no heap), at most five kept, and `dumps.txt`. They stay on your PC; read and delete them yourself. A stack can hold fragments of what Explorer was doing. |
-| `%LOCALAPPDATA%\LiquidGlass\panel-log.txt` | The tray panel's log: each command it ran, its exit code and last line of output. |
+| `%LOCALAPPDATA%\LiquidGlass\panel-log.txt` | The tray panel's log: each command it ran, its exit code and last line of output, and the DWM files no pin of the release matches. |
 | Your Start menu (`Liquid Glass.lnk`) | The panel's entry, made when it is installed with the panel and removed with it. |
 | `%TEMP%\LiquidGlass-flyout.txt` | The Explorer surfaces' log: window classes, timings, faults. |
 | `%ProgramFiles%\LiquidGlass\dwm\<build>\` | The DWM part's installed copy (administrators may change it; DWM may read it). |
-| `%ProgramData%\LiquidGlass\dwm\` | The DWM adapter's settings and logs (administrators only). The adapter's log can name the windows it handles, with up to 64 characters of their titles. |
+| `%ProgramData%\LiquidGlass\dwm\` | The DWM adapter's settings and logs (administrators only), and in `bin\` the copy of the adapter that DWM loads, named by its hash (DWM may read it). The adapter's log can name the windows it handles, with up to 64 characters of their titles. |
 
 There is no telemetry, no update check and no network access at run time. The pin tool (developer tooling, not
 part of a running install) downloads Microsoft's public symbols and DWM's files from Microsoft's symbol server.

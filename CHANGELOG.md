@@ -6,6 +6,25 @@ will follow Semantic Versioning once distributable artifacts exist.
 
 ## [Unreleased]
 
+## [0.2.2-preview.1] - 2026-12-14
+
+The DWM part on the newest Windows update.
+
+### Fixed
+
+- The DWM fake glass stayed out on Windows whose DWM files are 26100.10248 (26H2 at 26300.10251): 0.2.1's pins were
+  made before that update, so the launcher refused the files. The pin table now holds them (131 builds); on a 26H2
+  VM the adapter attaches with every hook in, and passed the rollback checks, 100 attach and detach cycles and the
+  look.
+- The panel said the DWM glass "comes back at the next sign-in" when the launcher had refused Windows' DWM files,
+  which no sign-in changes. It now compares those files with the release's pins as the launcher does, and names the
+  ones with no pin in its tooltip, on the DWM page and on the Status page.
+
+### Changed
+
+- README and DISCLOSURE say which builds the DWM pins cover, and DISCLOSURE names the adapter's copy in
+  `%ProgramData%\LiquidGlass\dwm\bin`.
+
 ## [0.2.1-preview.1] - 2026-12-13
 
 A tray control panel, and the glass out of the way of full-screen games. Before it shipped, the panel passed a gate

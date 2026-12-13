@@ -3,13 +3,17 @@
 # file written here, which lld links as it is (no resource compiler ships with the toolchain; S2). The panel reads the
 # taskbar runtime's control channel, so it is built from the same source as the runtime it ships with.
 [CmdletBinding()]
-param([string]$Compiler)
+param([string]$Compiler,
+      # The DWM adapter's test switch for the panel (2026-12-13): udwm.dll on disk taken as having no pin, so the panel says
+      # why the DWM part stays out on a PC whose files are pinned. Such a build is never shipped: pin-test.txt in it says so.
+      [switch]$PinTest)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 . (Join-Path $root 'tools/toolchain.ps1')
 $Compiler=Resolve-LiquidGlassClang $Compiler
-$output=Join-Path $root ('out/verify/panel/'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
+$output=Join-Path $root ('out/verify/panel/'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')+$(if($PinTest){'-pintest'}))
 New-Item -ItemType Directory -Force $output | Out-Null
+$pinDefine=@(); if($PinTest){ $pinDefine=@('-DLG_PIN_TEST=1'); Set-Content (Join-Path $output 'pin-test.txt') 'udwm.dll taken as having no pin: a test build, never to be shipped' }
 
 # A Win32 .res file: the empty first entry, then RT_MANIFEST (24), ID 1 (the process's manifest), en-US.
 function Write-ManifestRes([string]$manifest,[string]$path) {
@@ -29,8 +33,9 @@ $res=Join-Path ([IO.Path]::GetTempPath()) ('lg-panel-'+[guid]::NewGuid().ToStrin
 Write-ManifestRes (Join-Path $PSScriptRoot 'panel/app.manifest') $res
 try {
     $common=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-static','-DNOMINMAX','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)
-    $includes=@(('-I'+(Join-Path $root 'include')),('-I'+(Join-Path $root 'mods/liquid-glass-taskbar/include')),('-I'+(Join-Path $root 'mods/liquid-glass-taskbar/runtime')))
-    & $Compiler @common @includes -municode -mwindows (Join-Path $PSScriptRoot 'panel/panel.cpp') $res -o (Join-Path $output 'lg_panel.exe') -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lshell32 -ladvapi32 -ldwmapi -lpsapi
+    # The DWM adapter's folder for its pin table (2026-12-13): the panel says when Windows' DWM files have no pin.
+    $includes=@(('-I'+(Join-Path $root 'include')),('-I'+(Join-Path $root 'mods/liquid-glass-taskbar/include')),('-I'+(Join-Path $root 'mods/liquid-glass-taskbar/runtime')),('-I'+(Join-Path $root 'mods/liquid-glass-dwm/adapter')))
+    & $Compiler @common @pinDefine @includes -municode -mwindows (Join-Path $PSScriptRoot 'panel/panel.cpp') $res -o (Join-Path $output 'lg_panel.exe') -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lshell32 -ladvapi32 -ldwmapi -lpsapi -lbcrypt -lversion
     if($LASTEXITCODE -ne 0){ throw 'Panel build failed' }
 } finally { Remove-Item -LiteralPath $res -ErrorAction SilentlyContinue }
 [ordered]@{component='panel';panel_sha256=(Get-FileHash (Join-Path $output 'lg_panel.exe')).Hash} | ConvertTo-Json | Set-Content (Join-Path $output 'build.json')
