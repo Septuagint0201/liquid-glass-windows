@@ -371,6 +371,17 @@ int wmain(int argc,wchar_t** argv) {
             else if(!saved) std::cout<<"no saved switches: all on\n";
             std::cout<<printed_surfaces(off,fake); return 0;
         }
+        // The saved style without a session (0.2.1, the tray panel's P1): style.txt, which the next session starts with.
+        // --style prints it; --style [preset=NAME] [reset] [key=value ...] changes it as the live style command does.
+        // A live session keeps its own style and saves it at its next change: with one running, use --command.
+        if(argc>=2 && std::wstring_view(argv[1])==L"--style") {
+            lg_style::GlassStyle style; if(!load_style(style)) style=lg_style::GlassStyle{};
+            for(int i=2;i<argc;++i) apply_style_argument(style,argv[i]);
+            style=lg_style::normalize(style);
+            if(argc>2) { try { save_style_file(style_path(),style); } catch(...) { std::cout<<"style_saved=0\n"; return 1; } }
+            print_style(std::cout,style); if(argc>2) std::cout<<"style_saved=1\n";
+            return 0;
+        }
         if(argc>=3 && std::wstring_view(argv[1])==L"--command") {
             if(argc<4) return 2; Channel channel(argv[2],false); auto& data=channel.data();
             const std::wstring_view action=argv[3]; Command old;
@@ -512,7 +523,7 @@ int wmain(int argc,wchar_t** argv) {
         const bool owned=argc==5 && std::wstring_view(argv[1])==L"--owned-lease";
         const bool native=argc==(native_credit ? 8 : 7) && std::wstring_view(argv[1])==L"--run";
         if(!owned && !native) {
-            std::cerr<<"usage: --run PID DLL SESSION SECONDS --exclusive-diagnostics-owner | --owned-lease SESSION TARGET_PID SECONDS | --command SESSION status|enable|disable|revoke-consent|retry|fps|stop|style|style-show|quality|backdrop|style-profile|surfaces|stall-test|hang-dump-test | --style-profile list|show|save|use|delete|rename | --surfaces [KEY=on|off ...]\n"; return 2;
+            std::cerr<<"usage: --run PID DLL SESSION SECONDS --exclusive-diagnostics-owner | --owned-lease SESSION TARGET_PID SECONDS | --command SESSION status|enable|disable|revoke-consent|retry|fps|stop|style|style-show|quality|backdrop|style-profile|surfaces|stall-test|hang-dump-test | --style-profile list|show|save|use|delete|rename | --surfaces [KEY=on|off ...] | --style [key=value ...]\n"; return 2;
         }
         const auto pid=number(argv[owned ? 3 : 2]); const auto seconds=number(argv[owned ? 4 : 5]);
         // SECONDS 0: no time limit (always-on, docs/m2-quality-and-always-on-2026-11-17.md). The

@@ -98,29 +98,44 @@ class Runtime {
     // surfaces use the still backdrop: the capture ends and nothing is presented while nothing
     // changes. The taskbar is covered then anyway. Shell windows do not count: the desktop, the
     // taskbars, Start's and Search's full-screen windows, Task View.
-    bool fullscreen_{}; ULONGLONG fullscreen_read_{};
-    static bool fullscreen_in_front() {
-        const HWND front=GetForegroundWindow(); if(!front || !IsWindowVisible(front) || IsIconic(front)) return false;
+    // 2026-12-12: the taskbar on that monitor draws nothing while covered (TaskbarSurface::covering): a taskbar
+    // button flashing under CS2 had it draw 4 frames a second, each one composed by DWM as well. The check runs again
+    // at once when another window comes to the front, so the taskbar is drawn the tick it is uncovered and the
+    // capture ends the tick a game takes the front (it took up to 250 ms, composed frames for the game).
+    bool fullscreen_{}; ULONGLONG fullscreen_read_{}; HWND front_seen_{};
+    // The monitor of the full-screen window in front, or an empty rectangle.
+    static RECT fullscreen_in_front() {
+        const HWND front=GetForegroundWindow(); if(!front || !IsWindowVisible(front) || IsIconic(front)) return {};
         wchar_t cls[96]{}; GetClassNameW(front,cls,96);
         for(auto shell:{L"Progman",L"WorkerW",L"Shell_TrayWnd",L"Shell_SecondaryTrayWnd",L"XamlExplorerHostIslandWindow",
                         L"Windows.UI.Core.CoreWindow",L"MultitaskingViewFrame",L"ForegroundStaging",L"TaskListThumbnailWnd"})
-            if(wcscmp(cls,shell)==0) return false;
-        BOOL cloaked{}; if(SUCCEEDED(DwmGetWindowAttribute(front,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked) return false;
+            if(wcscmp(cls,shell)==0) return {};
+        BOOL cloaked{}; if(SUCCEEDED(DwmGetWindowAttribute(front,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked) return {};
         const HMONITOR monitor=MonitorFromWindow(FindWindowW(L"Shell_TrayWnd",nullptr),MONITOR_DEFAULTTOPRIMARY);
-        if(MonitorFromWindow(front,MONITOR_DEFAULTTONULL)!=monitor) return false;
+        if(MonitorFromWindow(front,MONITOR_DEFAULTTONULL)!=monitor) return {};
         MONITORINFO info{}; info.cbSize=sizeof(info); RECT r{};
-        if(!GetMonitorInfoW(monitor,&info) || !GetWindowRect(front,&r)) return false;
-        return r.left<=info.rcMonitor.left && r.top<=info.rcMonitor.top && r.right>=info.rcMonitor.right && r.bottom>=info.rcMonitor.bottom;
+        if(!GetMonitorInfoW(monitor,&info) || !GetWindowRect(front,&r)) return {};
+        const bool covers=r.left<=info.rcMonitor.left && r.top<=info.rcMonitor.top && r.right>=info.rcMonitor.right && r.bottom>=info.rcMonitor.bottom;
+        return covers ? info.rcMonitor : RECT{};
     }
     void read_fullscreen() {
-        const auto now=GetTickCount64(); if(fullscreen_read_ && now-fullscreen_read_<250) return; fullscreen_read_=now;
-        const bool in_front=fullscreen_in_front();
+        const auto now=GetTickCount64(); const HWND front=GetForegroundWindow();
+        if(front==front_seen_ && fullscreen_read_ && now-fullscreen_read_<250) return;
+        front_seen_=front; fullscreen_read_=now;
+        const RECT covering=fullscreen_in_front(); const bool in_front=!IsRectEmpty(&covering);
         if(in_front!=fullscreen_) OutputDebugStringW(in_front ? L"LiquidGlass full-screen window in front: still backdrop\n" : L"LiquidGlass full-screen window gone: backdrop as requested\n");
         fullscreen_=in_front;
+#ifdef LG_RUNTIME_QUIET
+        TaskbarSurface::covering=covering;
+#endif
     }
     uint64_t tick_count_{},tick_cycles_{},cycle_rate_{},rate_tsc_{}; LARGE_INTEGER rate_clock_{};
     Settings effective_settings() const { auto value=session_.settings(); if(profile_fps_ && frame_rate_allowed(profile_fps_)) value.frames_per_second=profile_fps_; return value; }
     void read_environment() {
+        // Not under a full-screen window (2026-12-12): nothing is drawn then and the backdrop is still whatever these say,
+        // while the screen capture check walks the processes and a local streaming detector may read the GPU's
+        // performance counters, a query known to hold up a game's frames. Read again as soon as the window goes.
+        if(fullscreen_) { environment_read_=0; return; }
         const auto now=GetTickCount64(); if(environment_read_ && now-environment_read_<2000) return; environment_read_=now;
         SYSTEM_POWER_STATUS power{}; on_battery_=GetSystemPowerStatus(&power) && power.ACLineStatus==0;
         DEVMODEW mode{}; mode.dmSize=sizeof(mode);
@@ -143,6 +158,7 @@ class Runtime {
     }
     // Resolves the requested style to the one the surfaces see, and the frame cap.
     void resolve_quality() {
+        read_fullscreen(); // first: the environment is not read under a full-screen window
         read_environment();
         const auto quality=lg_style::active_quality(requested_style_,on_battery_);
         const unsigned cap=lg_style::quality_frame_cap(quality,display_refresh_);
@@ -150,7 +166,6 @@ class Runtime {
         if(resolved.backdrop==lg_style::Backdrop::automatic)
             resolved.backdrop=display_virtual_ || remote_session_ || screen_capture_ ? lg_style::Backdrop::still : lg_style::Backdrop::live;
         // Whatever is requested: no live capture under a full-screen window (a game's G-Sync).
-        read_fullscreen();
         if(fullscreen_) resolved.backdrop=lg_style::Backdrop::still;
         if(!style_known_ || memcmp(&resolved,&TaskbarSurface::style,sizeof(resolved))!=0) { TaskbarSurface::style=resolved; ++TaskbarSurface::style_generation; style_known_=true; }
         profile_fps_=cap; active_quality_=quality;

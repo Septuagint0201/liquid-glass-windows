@@ -379,8 +379,13 @@ int wmain(int argc,wchar_t** argv) {
             try { source=std::make_unique<lg_live::MonitorSource>(device,strip); return true; }
             catch(winrt::hresult_error const& e) { if(e.code()!=lg_capture::k_hung) throw; source.reset(); opening_glass=false; log(L"no capture: the capture service does not answer (the native look for this opening)"); return false; }
         };
+        // Not while the taskbar's runtime sees a full-screen window in front (2026-12-12): the read asks Windows for the
+        // display configuration (QueryDisplayConfig and two DisplayConfigGetDeviceInfo), and six hosts doing so every
+        // second under a game is a cost the game's frames share. The last answer holds, and the next read comes as soon
+        // as the window goes.
         auto hdr_now=[&]{
-            if(GetTickCount64()-hdr_read>=1000) { hdr_read=GetTickCount64();
+            if(taskbar && lg_runtime::read32(taskbar->data().fullscreen_app)) hdr_read=0;
+            else if(GetTickCount64()-hdr_read>=1000) { hdr_read=GetTickCount64();
                 hdr=lg_live::in_hdr(window ? MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST) : MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY)); }
             return hdr; };
         for(;;) {

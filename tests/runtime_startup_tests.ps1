@@ -12,11 +12,11 @@ function Test-LgStartupRemoval {
     Check (!$errors.Count) 'startup parses'
     $remove=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Remove-LgStartup'},$false)
     . ([scriptblock]::Create($remove.Extent.Text))
-    $shortcutPath='shortcut'; $consentPath='consent'
+    $shortcutPath='shortcut'; $consentPath='consent'; $menuPath='menu'
     $sim=@{status='task: Ready (Liquid Glass DWM)';exit=1;events=[Collections.Generic.List[string]]::new()}
     $dwmStartup={param($Action) $sim.events.Add($Action); $sim.status}
     function Invoke-LgDwmElevated([string[]]$arguments) { $sim.events.Add($arguments -join ' '); $sim.exit }
-    function Test-Path([string]$LiteralPath) { $LiteralPath -in $shortcutPath,$consentPath }
+    function Test-Path([string]$LiteralPath) { $LiteralPath -in $shortcutPath,$consentPath,$menuPath }
     function Remove-Item([string]$LiteralPath) { $sim.events.Add("delete $LiteralPath") }
     function Write-LgStartupLog([string]$text) { $sim.events.Add($text) }
     $message=$null
@@ -26,16 +26,16 @@ function Test-LgStartupRemoval {
     $sim.events.Clear(); $sim.exit=0
     $out=Remove-LgStartup
     Check ($out -like 'startup: removed*') 'successful DWM removal reports success'
-    Check (($sim.events -join '|') -like 'status|-Action remove|delete shortcut|delete consent|removed:*') 'DWM removal precedes both local deletions'
+    Check (($sim.events -join '|') -like 'status|-Action remove|delete shortcut|delete menu|delete consent|removed:*') 'DWM removal precedes the local deletions'
     $sim.events.Clear(); $sim.status='task: not installed'
     Remove-LgStartup | Out-Null
-    Check (($sim.events -join '|') -like 'status|delete shortcut|delete consent|removed:*') 'an absent DWM task skips elevation'
+    Check (($sim.events -join '|') -like 'status|delete shortcut|delete menu|delete consent|removed:*') 'an absent DWM task skips elevation'
 }
 Test-LgStartupRemoval
 if($RemovalOnly){ "PASS runtime_startup removal checks=$script:checks"; return }
 # Everything goes to a scratch tree: a fake build, a fake Startup folder and a fake state folder.
 $root=Join-Path ([IO.Path]::GetTempPath()) ('lg-startup-test-'+[guid]::NewGuid().ToString('N'))
-$build=Join-Path $root 'build'; $startup=Join-Path $root 'Startup'; $state=Join-Path $root 'state'
+$build=Join-Path $root 'build'; $startup=Join-Path $root 'Startup'; $state=Join-Path $root 'state'; $programs=Join-Path $root 'Programs'
 New-Item -ItemType Directory -Path $build,$startup | Out-Null
 Set-Content -LiteralPath (Join-Path $build 'taskbar_runtime.dll') 'dll v1'; Set-Content -LiteralPath (Join-Path $build 'session_host.exe') 'host v1'
 # startup.ps1 runs here as a copy in the scratch tree, beside a stub dwm_startup.ps1. The real one reads and, for
@@ -49,7 +49,7 @@ Set-Content -LiteralPath (Join-Path $sandDwm 'dwm_startup.ps1') -Value @(
     'if($Action -eq ''status''){ ''task: not installed''; ''switch: (test stub)''; return }',
     'throw "test stub: dwm_startup.ps1 -Action $Action is never run by the tests"')
 $realScript=$script; $script=Join-Path $sandRuntime 'startup.ps1'
-$common=@{StartupDirectory=$startup;StateDirectory=$state}
+$common=@{StartupDirectory=$startup;StateDirectory=$state;ProgramsDirectory=$programs}   # never the real Start menu
 $consent=@{ExclusiveDiagnosticsOwner=$true;AllowWholeTaskbarCaptureExclusion=$true;AllowNativeBackgroundReplacement=$true}
 $link=Join-Path $startup 'Liquid Glass Taskbar.lnk'
 try {
@@ -85,11 +85,28 @@ try {
     $dry=& $script -Action launch @common -DryRun
     Check ("$dry" -like 'would start: always_on.ps1*-Action start*-AllowNativeBackgroundReplacement True*-ExclusiveDiagnosticsOwner True*-FramesPerSecond 60*') 'launch would start the keeper with the saved consent'
 
+    # Start at sign-in off and on again (0.2.1, the tray panel's P4): the consent is kept.
+    $given=$saved.given_utc
+    Check ("$(& $script -Action disable @common)" -like 'startup: start at sign-in off*consent kept*') 'disable reports the shortcut removed and the consent kept'
+    Check (!(Test-Path -LiteralPath $link) -and (Test-Path -LiteralPath (Join-Path $state 'consent.json'))) 'disable removes the shortcut only'
+    Check ((& $script -Action status @common)[0] -like 'startup shortcut: absent*') 'status after disable'
+    Check ("$(& $script -Action disable @common)" -like '*already off*') 'disable twice is harmless'
+    Check ("$(& $script -Action enable @common)" -like 'startup: start at sign-in on*') 'enable reports success'
+    $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
+    Check ((Test-Path -LiteralPath $link) -and $shortcut.Arguments -like '*-Action launch*' -and $shortcut.Arguments -like '*-WindowStyle Hidden*') 'enable makes the same hidden launch shortcut'
+    Check ((Get-Content -Raw -LiteralPath (Join-Path $state 'consent.json') | ConvertFrom-Json).given_utc -eq $given) 'enable keeps the consent as it was given'
+
     # A changed build needs consent again.
     Set-Content -LiteralPath (Join-Path $build 'taskbar_runtime.dll') 'dll v2'
     Check ((& $script -Action status @common)[1] -like '*changed or missing*') 'status notices a changed build'
     & $script -Action launch @common -DryRun | Out-Null
     Check ((Get-Content -LiteralPath (Join-Path $state 'startup-log.txt') -Raw) -match 'launch refused: the build .* changed') 'launch refuses a changed build'
+    & $script -Action disable @common | Out-Null
+    $threw=$false; try{ & $script -Action enable @common | Out-Null }catch{ $threw=$_.Exception.Message -like '*changed or is missing*' }
+    Check ($threw -and !(Test-Path -LiteralPath $link)) 'enable refuses a changed build and makes no shortcut'
+    Set-Content -LiteralPath (Join-Path $build 'taskbar_runtime.dll') 'dll v1'; & $script -Action enable @common | Out-Null
+    Set-Content -LiteralPath (Join-Path $build 'taskbar_runtime.dll') 'dll v2'
+    Check (Test-Path -LiteralPath $link) 'enable again once the build matches'
 
     # Invalid consent.
     Set-Content -LiteralPath (Join-Path $state 'consent.json') '{"schema":1,"exclusive_diagnostics_owner":false}'
@@ -100,5 +117,38 @@ try {
     Check ("$out" -like 'startup: removed shortcut and consent*') 'remove reports what it removed'
     Check (!(Test-Path -LiteralPath $link) -and !(Test-Path -LiteralPath (Join-Path $state 'consent.json'))) 'remove deletes shortcut and consent'
     Check ("$(& $script -Action remove @common)" -like '*nothing (none present)*') 'remove twice is harmless'
+    $threw=$false; try{ & $script -Action enable @common | Out-Null }catch{ $threw=$_.Exception.Message -like 'No saved consent*' }
+    Check ($threw -and !(Test-Path -LiteralPath $link)) 'enable without consent is refused'
+    # The tray panel (0.2.1, S7): in the consent with its hash, a Start menu entry, started by launch while it matches.
+    Set-Content -LiteralPath (Join-Path $build 'taskbar_runtime.dll') 'dll v1'
+    $panelDir=Join-Path $root 'panel'; New-Item -ItemType Directory -Path $panelDir | Out-Null
+    $panelExe=Join-Path $panelDir 'lg_panel.exe'; Set-Content -LiteralPath $panelExe 'panel v1'
+    $menu=Join-Path $programs 'Liquid Glass.lnk'
+    foreach($bad in 'lg_panel.exe',(Join-Path $panelDir 'missing.exe')){
+        $threw=$false; try{ & $script -Action install -RuntimeDirectory $build @common @consent -PanelPath $bad | Out-Null }catch{ $threw=$_.Exception.Message -like 'PanelPath must be*' }
+        Check ($threw -and !(Test-Path -LiteralPath $menu)) "install refuses the panel path $bad"
+    }
+    $out=& $script -Action install -RuntimeDirectory $build -FramesPerSecond 60 @common @consent -PanelPath $panelExe
+    Check ("$out" -like '*The tray panel starts with it at sign-in*') 'install with the panel says so'
+    $saved=Get-Content -Raw -LiteralPath (Join-Path $state 'consent.json') | ConvertFrom-Json
+    Check ($saved.panel_path -eq $panelExe -and $saved.panel_sha256 -eq (Get-FileHash $panelExe).Hash) 'the consent names the panel and its hash'
+    $entry=(New-Object -ComObject WScript.Shell).CreateShortcut($menu)
+    Check ((Test-Path -LiteralPath $menu) -and $entry.TargetPath -eq $panelExe) 'the Start menu entry runs the panel'
+    Check (((& $script -Action status @common) -join "`n") -match 'panel: .*; matches; Start menu entry present') 'status: the panel matches'
+    $dry=@(& $script -Action launch @common -DryRun)
+    Check ($dry[0] -like 'would start: always_on.ps1*' -and $dry -contains "and before it the panel: $panelExe --sign-in") 'launch would start the panel, then the keeper'
+    Set-Content -LiteralPath $panelExe 'panel v2'
+    Check (((& $script -Action status @common) -join "`n") -match 'panel: .*changed or missing: not started at sign-in') 'status notices a changed panel'
+    $dry=@(& $script -Action launch @common -DryRun)
+    Check ($dry[0] -like 'would start: always_on.ps1*' -and $dry -contains 'panel: refused, it changed since consent was given') 'launch refuses a changed panel and still starts the glass'
+    Set-Content -LiteralPath $panelExe 'panel v1'
+    & $script -Action disable @common | Out-Null
+    Check (Test-Path -LiteralPath $menu) 'start at sign-in off keeps the Start menu entry'
+    & $script -Action enable @common | Out-Null
+    $out=& $script -Action remove @common
+    Check ("$out" -like '*Start menu entry*' -and !(Test-Path -LiteralPath $menu)) 'remove deletes the Start menu entry'
+    & $script -Action install -RuntimeDirectory $build @common @consent | Out-Null
+    Check (((& $script -Action status @common) -contains 'panel: not included') -and !(Test-Path -LiteralPath $menu)) 'an install without the panel makes no entry'
+    & $script -Action remove @common | Out-Null
 } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 "PASS runtime_startup checks=$script:checks native_connections=0 real_startup_folder_touched=0"

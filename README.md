@@ -3,7 +3,7 @@
 Real-time liquid glass on Windows 11's own shell: a refractive, blurred, light-catching glass that shows what is
 really behind it, drawn on the GPU (C++23, Direct3D 11, DirectComposition, HLSL).
 
-> **Status: public source preview `0.2.0-preview.1` (2026-12-09).** It works and is in daily use on its author's PC,
+> **Status: public source preview `0.2.1-preview.1` (2026-12-13).** It works and is in daily use on its author's PC,
 > but it changes how Windows draws its shell from inside Windows' own processes. Read
 > [DISCLOSURE.md](DISCLOSURE.md) before you run it, and [Known issues](#known-issues) below.
 
@@ -15,24 +15,33 @@ really behind it, drawn on the GPU (C++23, Direct3D 11, DirectComposition, HLSL)
 | Shell glass | Start, Search, Quick Settings, the Notification Center, notification banners, taskbar jump lists |
 | DWM part (optional) | A "fake glass" for File Explorer's windows and classic title bars, made from DWM's own Acrylic |
 
-The glass's look (refraction, thickness, tint, blur, edge light, light or dark) is set with `style.ps1`, with
-named profiles.
+The tray panel, `lg_panel.exe`, sets it up, pauses and resumes it, and changes its look (refraction, thickness,
+tint, blur, edge light, light or dark) with named profiles. Everything it does can also be done from the command
+line with `style.ps1` and `startup.ps1`.
+
+Under a full-screen window in front, a game for example, the taskbar draws nothing and the shell glass reads
+nothing, so the game keeps the GPU to itself.
 
 ## Windows versions
 
 Windows 11 x64: 23H2 (22631), 24H2 (26100), 25H2 (26200) and 26H2 (26300). Tested on 22631.6060/6199,
-26100.4349/9974, 26200.10075 and 26300.10075. The DWM part carries exact pins for every published build of the DWM
+26100.4349/9974, 26200.10075 and 26300.10075/10251. The DWM part carries exact pins for every published build of the DWM
 files it touches, from 22631.6060 on; builds no test machine ran are included (see
 [DISCLOSURE.md](DISCLOSURE.md)). Windows 10 and ARM64 are not supported.
 
 ## Install
 
-Download the release zip, check its SHA-256 against the `.sha256` file beside it, and follow `INSTALL.md` inside
-it. In short: extract, unblock, grant the shell glass folder to Start and Search (`grant_access.ps1`), then
-`startup.ps1 -Action install` with the consent switches (it starts at each sign-in from your Startup folder; the
-DWM part adds an elevated sign-in task). To remove it: `startup.ps1 -Action remove` takes out the sign-in start and
-the DWM part, and `always_on.ps1 -Action stop` stops the glass that is running now. Sign out and back in before you
-delete the folder: Explorer and the shell hosts keep the glass's DLLs loaded until they restart.
+Download the release zip, check its SHA-256 against the `.sha256` file beside it, extract it to a folder of your own
+(for example `%LOCALAPPDATA%\Programs\LiquidGlass`) and run `lg_panel.exe` there. Its Set up page shows each consent
+in [DISCLOSURE.md](DISCLOSURE.md)'s words and installs what you tick: the glass then starts at each sign-in with the
+panel, and the Start menu gets a "Liquid Glass" entry (the DWM part adds an elevated sign-in task and asks for
+administrator rights once). `INSTALL.md` in the zip also gives the same steps as command lines, for scripted
+installs.
+
+To remove it: "Remove Liquid Glass…" on the panel's About page (or `startup.ps1 -Action remove`, then
+`always_on.ps1 -Action stop`).
+Sign out and back in before you delete the folder: Explorer and the shell hosts keep the glass's DLLs loaded until
+they restart.
 
 Needs PowerShell 7 (`pwsh`).
 

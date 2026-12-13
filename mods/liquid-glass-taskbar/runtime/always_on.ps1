@@ -120,7 +120,12 @@ function Write-LgKeeper([string]$phase,[string]$reason) {
     $record.phase=$phase; if($reason){$record.last_reason=$reason}; $record.updated=[DateTime]::UtcNow.ToString('o')
     $temporary=$statePath+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
     [IO.File]::WriteAllText($temporary,($record | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
-    [IO.File]::Move($temporary,$statePath,$true)
+    # The state file is read by others (status, style.ps1, the tray panel from 0.2.1): a reader holding it at the
+    # moment of the replace can make it fail, so the replace is tried again briefly before it counts as an error.
+    for($try=1;;++$try){
+        try { [IO.File]::Move($temporary,$statePath,$true); break }
+        catch [IO.IOException],[UnauthorizedAccessException] { if($try -ge 20){ Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue; throw }; Start-Sleep -Milliseconds 50 }
+    }
     if((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -gt $MaxLogBytes){[IO.File]::Move($logPath,(Join-Path $StateDirectory 'log.old.txt'),$true)}
     [IO.File]::AppendAllText($logPath,"$($record.updated) $phase sessions=$($record.sessions) early_ends=$($record.early_ends) $reason$([Environment]::NewLine)",[Text.UTF8Encoding]::new($false))
 }
@@ -176,6 +181,14 @@ try {
         Write-LgKeeper 'waiting' "$($end.reason) after $([int]$lived) s; next session in $($next.delay) s"
         if(!(Wait-LgKeeper $next.delay)){ Write-LgKeeper 'stopped' 'stop requested while waiting'; break }
     }
+} catch {
+    # 2026-12-10 (the tray panel's S3 checks on the 24H2 VM): once in 50 pauses the keeper ended 3 s into a session with
+    # its state file still saying "session" and nothing in its log; an error inside the loop ended it unseen. The error
+    # is now written down, with a last state, before the keeper ends.
+    $problem=$_.Exception.Message
+    try { Write-LgKeeper 'failed' "the keeper stopped on an error: $problem" }
+    catch { try { [IO.File]::AppendAllText($logPath,"$([DateTime]::UtcNow.ToString('o')) failed $problem (the state file could not be written: $($_.Exception.Message))$([Environment]::NewLine)",[Text.UTF8Encoding]::new($false)) } catch {} }
+    throw
 } finally {
     Remove-Item -LiteralPath $stopPath -ErrorAction SilentlyContinue
     $mutex.ReleaseMutex(); $mutex.Dispose()

@@ -1,6 +1,6 @@
 # Disclosure: what Liquid Glass runs, where, and what it touches
 
-**Version:** 0.2.0-preview.1 (public source preview). **Written:** 2026-12-04, updated 2026-12-09, for the exported source and the
+**Version:** 0.2.1-preview.1 (public source preview). **Written:** 2026-12-04, updated 2026-12-13, for the exported source and the
 builds made from it by `tools/release/build.ps1`.
 
 Liquid Glass draws glass on Windows 11's own shell: the taskbar and its menus, Start, Search, Quick Settings, the
@@ -18,6 +18,7 @@ Run it only on a PC you own or administer.
 | **Shell glass** (`shell_glass_tap.dll`) | your user | `StartMenuExperienceHost.exe`, `SearchHost.exe`, `ShellExperienceHost.exe`, `ShellHost.exe` | One `shell_glass_host.exe` per panel, through the same XAML diagnostics interface, when the panel is shown. These hosts are app containers: the build folder is made readable by their app-container identities. |
 | **DWM fake glass** (`lg_dwm_adapter.dll`), optional | `dwm.exe`'s own account | `dwm.exe` | `lg_dwm_launcher.exe`, run elevated, writes the DLL's path into DWM and starts a thread at `LoadLibraryW` (it takes the debug privilege for that). At sign-in a scheduled task with highest privileges runs it. |
 | **Backdrop helper** (`lg_backdrop_helper.exe`), with the DWM part | your user, or elevated for classic title bars | its own process | Asks DWM for an Acrylic backdrop on the windows the rules take (`DwmSetWindowAttribute`), and gives every window its own type back when it stops. |
+| **Tray panel** (`lg_panel.exe`) | your user | its own process; while its settings window is open, a second one (`lg_panel.exe --window`) | Started by you, from its Start menu entry, or at sign-in (below). It loads nothing into other processes: every change goes through the project's own scripts in PowerShell 7 (`startup.ps1`, `always_on.ps1`, `style.ps1`, `grant_access.ps1`) or `session_host.exe`, and a change to the DWM part asks for administrator rights. |
 
 Inside Explorer the taskbar glass also places hooks that stay in Explorer: in-context window-event hooks (to notice
 the Win+Space switcher, menus, tooltips and other shell windows as they are made), a style hook on XAML controls
@@ -49,7 +50,9 @@ number of functions in `dwmcore.dll`, `udwm.dll` and `wuceffects.dll` (DWM's eff
 - **Task View** uses your wallpaper file as its backdrop.
 - **The DWM part** does not capture: it reshades DWM's own Acrylic.
 - **Written to disk only on request:** `session_host --command <session> snapshot` writes a picture of the glass to
-  `%TEMP%`.
+  `%TEMP%`. The panel's "Copy a status report" puts its status text on the clipboard only when you choose it: the
+  states it shows, and the glass's build folder, whose path can hold your user name.
+- **Under a full-screen window** in front, the taskbar ends its live capture and draws nothing until the window goes.
 
 ## Files it writes
 
@@ -57,6 +60,8 @@ number of functions in `dwmcore.dll`, `udwm.dll` and `wuceffects.dll` (DWM's eff
 |---|---|
 | `%LOCALAPPDATA%\LiquidGlass\` | Your style, profiles and switches (`style.txt`, `profiles\`, `surfaces.txt`, `dwm*.txt`); the keeper's state, log and saved consent (`always-on\`); the shell glass logs (`always-on\shell-glass\`). |
 | `%LOCALAPPDATA%\LiquidGlass\dumps\` | If the taskbar's thread stops answering for 5 seconds: one minidump of Explorer per session (every thread's stack, the loaded modules and handles; no heap), at most five kept, and `dumps.txt`. They stay on your PC; read and delete them yourself. A stack can hold fragments of what Explorer was doing. |
+| `%LOCALAPPDATA%\LiquidGlass\panel-log.txt` | The tray panel's log: each command it ran, its exit code and last line of output. |
+| Your Start menu (`Liquid Glass.lnk`) | The panel's entry, made when it is installed with the panel and removed with it. |
 | `%TEMP%\LiquidGlass-flyout.txt` | The Explorer surfaces' log: window classes, timings, faults. |
 | `%ProgramFiles%\LiquidGlass\dwm\<build>\` | The DWM part's installed copy (administrators may change it; DWM may read it). |
 | `%ProgramData%\LiquidGlass\dwm\` | The DWM adapter's settings and logs (administrators only). The adapter's log can name the windows it handles, with up to 64 characters of their titles. |
@@ -68,14 +73,21 @@ part of a running install) downloads Microsoft's public symbols and DWM's files 
 
 - `startup.ps1 -Action install` (with the consent switches) saves your consent, tied to the exact build files, and
   puts one shortcut in your Startup folder. With the DWM part it also registers the scheduled task
-  "Liquid Glass DWM" (highest privileges, at your sign-in) and copies the DWM files to `%ProgramFiles%`.
-- `startup.ps1 -Action remove` takes the DWM adapter out, removes the task, the copy and the shortcut. A keeper
+  "Liquid Glass DWM" (highest privileges, at your sign-in) and copies the DWM files to `%ProgramFiles%`. The panel's
+  Set up page runs exactly these steps with the consents you tick.
+- With the panel (`-PanelPath`), the consent also holds the panel's path and SHA-256, and the Start menu gets its
+  entry. At sign-in the Startup shortcut starts the panel first, and only while its file still matches that hash; a
+  changed panel is not started until you install again. `startup.ps1 -Action disable` and `enable` turn the sign-in
+  start off and on and keep the consent.
+- `startup.ps1 -Action remove` (or "Remove Liquid Glass…" on the panel's About page, which then also stops the
+  glass) takes the DWM adapter out, removes the task, the copy, the shortcut and the Start menu entry. A keeper
   already running keeps running: `always_on.ps1 -Action stop` stops it, and the shell glass stops with it. Stopping
   now, without removing: `always_on.ps1 -Action stop`, `shell_glass.ps1 -Action stop`, `dwm_startup.ps1 -Action
   remove`. Everything it changed in Explorer goes back when its session ends; Explorer's next start is clean.
 - The glass's DLLs stay loaded in Explorer and the shell hosts after it stops, until those processes restart (at the
   latest at your next sign-in). Until then its folder cannot be deleted.
-- Your settings in `%LOCALAPPDATA%\LiquidGlass` stay until you delete the folder.
+- Your settings in `%LOCALAPPDATA%\LiquidGlass` stay until you delete the folder. The DWM part's settings and logs
+  in `%ProgramData%\LiquidGlass` stay too; deleting that folder needs administrator rights.
 
 ## Known risks
 

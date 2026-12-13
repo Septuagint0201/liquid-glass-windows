@@ -28,6 +28,7 @@ try {
         'mods/liquid-glass-taskbar/',
         'mods/liquid-glass-start-menu/README.md', 'mods/liquid-glass-start-menu/runtime/',
         'mods/liquid-glass-dwm/README.md', 'mods/liquid-glass-dwm/adapter/', 'mods/liquid-glass-dwm/pins/',
+        'mods/liquid-glass-panel/',
         'docs/architecture.md', 'docs/building.md', 'docs/compatibility.md', 'docs/configuration.md',
         'docs/quality-and-performance.md', 'docs/references.md', 'docs/renderer-contract.md', 'docs/validation.md',
         'docs/decisions/')
@@ -35,8 +36,9 @@ try {
     # (tests/bounded_credit_pacer_tests.cpp) includes it.
     # The DWM adapter's vm-*.ps1 drive the development VMs and host-*.ps1 are the developer's one-off attaches; the
     # supported way in is startup.ps1 and dwm_startup.ps1.
+    # The tray panel's spikes/ (the XAML islands spike and the icon drafts of 0.2.1's S2 and S3) are development only.
     $exclude = @(
-        'mods/liquid-glass-taskbar/experiments/',
+        'mods/liquid-glass-taskbar/experiments/', 'mods/liquid-glass-panel/spikes/',
         'mods/liquid-glass-dwm/adapter/vm-*', 'mods/liquid-glass-dwm/adapter/host-*',
         'mods/liquid-glass-taskbar/runtime/build-own-vector.ps1', # a test-only build that no longer compiles
         'tools/toolchain.local.json', 'tools/release/scrub.local.txt')

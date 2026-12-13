@@ -216,7 +216,11 @@ try {
             $temporary=$SessionStatePath+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
             try {
                 [IO.File]::WriteAllText($temporary,($state | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
-                if([IO.File]::Exists($SessionStatePath)){[IO.File]::Replace($temporary,$SessionStatePath,[NullString]::Value)}else{[IO.File]::Move($temporary,$SessionStatePath)}
+                # Readers (the keeper's stop, style.ps1, the tray panel) may hold the file at that moment: try again briefly.
+                for($try=1;;++$try){
+                    try { if([IO.File]::Exists($SessionStatePath)){[IO.File]::Replace($temporary,$SessionStatePath,[NullString]::Value)}else{[IO.File]::Move($temporary,$SessionStatePath)}; break }
+                    catch [IO.IOException],[UnauthorizedAccessException] { if($try -ge 20){ throw }; Start-Sleep -Milliseconds 50 }
+                }
             } finally {if([IO.File]::Exists($temporary)){[IO.File]::Delete($temporary)}}
         }
         Write-Output "Runtime active session=$session; $(if($Unbounded){'no time limit'}else{"automatic stop after $Seconds seconds"}). Evidence: $evidence"

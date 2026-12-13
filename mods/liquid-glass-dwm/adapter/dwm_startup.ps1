@@ -54,8 +54,43 @@ function Start-LgHelper([string]$at,[int]$session) {
     } while([DateTime]::UtcNow -lt $deadline)
     throw "Helper PID $($r.ProcessId) was not verified in session $session at $exe"
 }
+# The data folders with the permissions the launcher gives them (launcher.cpp, setup_dirs), and that its check
+# (safe_dir, code review D1) asks for: owned by Administrators or SYSTEM, and in dwm\ no other account (but DWM's Window
+# Manager group, for its log) may add or change anything. Before 2026-12-13 this script made them first, for its log,
+# with ProgramData's inherited permissions (Users may add files there): on a PC where the launcher had not run before,
+# it then refused every attach and detach ("not safe to use"). Now a missing folder is made with its permissions in one
+# step, so no other account can add anything to it first; a folder made that way earlier (owned by Administrators or
+# SYSTEM, its permissions inherited, no link) is given them, and what another account put in it is removed. A folder of
+# any other owner, or a link, is left as it is: the launcher refuses it and says to delete it. Elevated callers only.
+$dataSddl=[ordered]@{
+    (Split-Path -Parent $data)='D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)'
+    $data='D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;S-1-5-90-0)' }
+function Initialize-LgDwmData {
+    $trusted={ param($sid) $sid -in 'S-1-5-32-544','S-1-5-18' -or $sid -like 'S-1-5-90-*' }
+    foreach($path in $dataSddl.Keys){
+        $security=New-Object System.Security.AccessControl.DirectorySecurity
+        $security.SetSecurityDescriptorSddlForm($dataSddl[$path],[System.Security.AccessControl.AccessControlSections]::Access)
+        if(!(Test-Path -LiteralPath $path)){
+            if($PSVersionTable.PSEdition -eq 'Desktop'){ [void][IO.Directory]::CreateDirectory($path,$security) }
+            else { [void][IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($path),$security) }
+            continue
+        }
+        if((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){ continue }
+        $acl=Get-Acl -LiteralPath $path
+        if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-32-544','S-1-5-18' -or $acl.AreAccessRulesProtected){ continue }
+        Set-Acl -LiteralPath $path -AclObject $security
+        "permissions of $path set as the launcher makes them (it had ProgramData's inherited ones)"
+        foreach($child in @(Get-ChildItem -LiteralPath $path -Force)){
+            $owner=(Get-Acl -LiteralPath $child.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+            if(& $trusted $owner){ continue }
+            # rd does not follow a link inside; a file is deleted as it is.
+            if($child.PSIsContainer){ & cmd.exe /d /c rd /s /q "`"$($child.FullName)`"" | Out-Null } else { Remove-Item -LiteralPath $child.FullName -Force }
+            "removed $($child.FullName), put there by another account ($owner)"
+        }
+    }
+}
 function Write-DwmLog([string]$text) {
-    [IO.Directory]::CreateDirectory($data) | Out-Null
+    if(!(Test-Path -LiteralPath $data)){ [void](Initialize-LgDwmData) }
     if((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 65536){ Move-Item -LiteralPath $log -Destination "$log.old" -Force }
     Add-Content -LiteralPath $log -Value ("{0} {1}" -f [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss.fff'),$text) -Encoding UTF8
 }
@@ -85,6 +120,7 @@ if($Action -eq 'status'){
 if($Action -eq 'run'){
     $PSNativeCommandUseErrorActionPreference=$false
     try {
+        foreach($note in @(Initialize-LgDwmData)){ Write-DwmLog $note }
         if((Get-DwmSwitch) -eq 'off'){ Write-DwmLog 'switch off: not attached'; return }
         $launcher=Join-Path $PSScriptRoot 'lg_dwm_launcher.exe'; $dll=Join-Path $PSScriptRoot 'lg_dwm_adapter.dll'
         if(!(Test-Path -LiteralPath $launcher -PathType Leaf) -or !(Test-Path -LiteralPath $dll -PathType Leaf)){ Write-DwmLog "refused: no launcher or adapter in $PSScriptRoot"; exit 1 }
@@ -103,7 +139,6 @@ if($Action -eq 'run'){
         $prefix="^session $session, dwm [1-9][0-9]*, adapter "
         if($status -match ($prefix+'loaded: ')){ Write-DwmLog "already in: $status"; Start-LgHelper $PSScriptRoot $session; return }
         if($status -notmatch ($prefix+'not loaded\b')){ throw "Launcher status did not establish adapter state: $status" }
-        [IO.Directory]::CreateDirectory($data) | Out-Null
         Set-Content -LiteralPath $ini -Value (@('mode=fake','inactive=keep','class=CabinetWClass')+(Get-LgLook)) -Encoding ASCII
         $out=(& $launcher attach $dll 2>&1) -join ' '
         $code=$LASTEXITCODE
@@ -170,6 +205,15 @@ function Remove-LgDwm {
         [IO.Directory]::Delete($at)
         "removed $at"
     } catch { "kept $at ($($_.Exception.Message))" }
+    # Then the install root and Program Files\LiquidGlass, each only once empty (another generation keeps them); the
+    # loop above found no reparse point among them, and a non-recursive delete fails on anything added since.
+    try {
+        foreach($dir in $installRoot,[IO.Path]::GetDirectoryName($installRoot)){
+            if(!(Test-Path -LiteralPath $dir -PathType Container) -or @([IO.Directory]::EnumerateFileSystemEntries($dir)).Count){ break }
+            [IO.Directory]::Delete($dir)
+            "removed $dir (empty)"
+        }
+    } catch { "kept the empty folders above it ($($_.Exception.Message))" }
     try { Write-DwmLog 'removed' } catch { Write-Warning "Could not write the removal log: $($_.Exception.Message)" }
 }
 
@@ -215,6 +259,8 @@ $held=$false
 try {
     try { $held=$deployment.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held=$true }
     if(!$held){ throw 'A DWM deployment change is already in progress' }
+    # Before the launcher runs (remove) or the task can (install): the data folders as it requires them.
+    foreach($note in @(Initialize-LgDwmData)){ $note; try { Write-DwmLog $note } catch {} }
     if($Action -eq 'remove'){ Remove-LgDwm } else { Install-LgDwm }
 } finally {
     if($held){ $deployment.ReleaseMutex() }

@@ -3,12 +3,21 @@
 # tied to the exact build files, and puts one shortcut in the user's Startup folder. At sign-in
 # the shortcut runs -Action launch, which starts always_on.ps1 only if the consent still matches
 # the build. -Action remove deletes both. No service, scheduled task or registry entry.
+# 0.2.1 (2026-12-10, the tray panel's P4): -Action disable removes the shortcut and keeps the consent, so that -Action
+# enable makes it again from that consent, with nothing new asked (the build must still match it).
+# 0.2.1 (S7): -PanelPath <lg_panel.exe> puts the tray panel in the consent (its path and SHA-256) and makes a Start menu
+# entry "Liquid Glass" for it. At sign-in launch starts the panel (lg_panel.exe --sign-in) before the keeper, only while
+# its hash still matches: a changed panel is not run. remove deletes the Start menu entry too. A consent without the
+# panel (0.2.0) launches as before.
 [CmdletBinding()]
 param(
-    [ValidateSet('status','install','remove','launch')][string]$Action='status',
+    [ValidateSet('status','install','remove','launch','disable','enable')][string]$Action='status',
     [string]$RuntimeDirectory,
     [ValidateSet(30,60,120,144,240)][int]$FramesPerSecond=60,
     [string]$StartupDirectory=[Environment]::GetFolderPath('Startup'),
+    # 0.2.1: the tray panel, and the Start menu folder its entry goes to (tests pass their own).
+    [string]$PanelPath,
+    [string]$ProgramsDirectory=[Environment]::GetFolderPath('Programs'),
     [string]$StateDirectory=(Join-Path $env:LOCALAPPDATA 'LiquidGlass/always-on'),
     # Seconds to wait at sign-in for the taskbar, and then for it to settle.
     [ValidateRange(10,600)][int]$TaskbarWaitSeconds=120,
@@ -39,6 +48,7 @@ Set-StrictMode -Version Latest
 $StateDirectory=[IO.Path]::GetFullPath($StateDirectory)
 $consentPath=Join-Path $StateDirectory 'consent.json'
 $shortcutPath=Join-Path $StartupDirectory 'Liquid Glass Taskbar.lnk'
+$menuPath=Join-Path $ProgramsDirectory 'Liquid Glass.lnk'
 $logPath=Join-Path $StateDirectory 'startup-log.txt'
 $keeper=Join-Path $PSScriptRoot 'always_on.ps1'
 $shellGlass=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../liquid-glass-start-menu/runtime/shell_glass.ps1'))
@@ -71,6 +81,16 @@ function Get-LgShellIdentity([string]$directory) {
     if(!(Test-Path -LiteralPath $dll) -or !(Test-Path -LiteralPath $hostExe)){return $null}
     [ordered]@{tap_sha256=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash;host_sha256=(Get-FileHash -LiteralPath $hostExe -Algorithm SHA256).Hash}
 }
+function Get-LgPanelHash([string]$path) {
+    if(!$path -or !(Test-Path -LiteralPath $path -PathType Leaf)){return $null}
+    (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+}
+# The consent's panel, if it names one and the file still matches: its path, else $null.
+function Get-LgConsentPanel($consent) {
+    if(!$consent -or !($consent.PSObject.Properties.Name -contains 'panel_path') -or !$consent.panel_path){return $null}
+    if((Get-LgPanelHash $consent.panel_path) -ne $consent.panel_sha256){return $null}
+    $consent.panel_path
+}
 # Read optional consent fields. Older installs do not have the new fields.
 function Test-LgFlyoutConsent($consent) { [bool]($consent -and $consent.PSObject.Properties.Name -contains 'shell_flyouts' -and $consent.shell_flyouts) }
 function Test-LgBannerConsent($consent) { [bool]($consent -and $consent.PSObject.Properties.Name -contains 'shell_banners' -and $consent.shell_banners) }
@@ -102,6 +122,9 @@ if($Action -eq 'status'){
         if($consent.PSObject.Properties.Name -contains 'shell_glass' -and $consent.shell_glass){
             "shell glass: $($consent.shell_glass_directory) for Start$(if(Test-LgFlyoutConsent $consent){', Search, Notification Center and Quick Settings'}else{' and Search'})$(if(Test-LgBannerConsent $consent){', notification banners'})$(if(Test-LgJumpListConsent $consent){', taskbar jump lists'}); build $(if(Test-LgShellConsent $consent){'matches'}else{'changed or missing: these stay native at sign-in'})"
         } else { 'shell glass: not included (Start and Search stay native)' }
+        if($consent.PSObject.Properties.Name -contains 'panel_path' -and $consent.panel_path){
+            "panel: $($consent.panel_path); $(if(Get-LgConsentPanel $consent){'matches'}else{'changed or missing: not started at sign-in'}); Start menu entry $(if(Test-Path -LiteralPath $menuPath){'present'}else{'absent'})"
+        } else { 'panel: not included' }
     }
     'DWM fake glass:'; & $dwmStartup -Action status | ForEach-Object { "  $_" }
     return
@@ -120,12 +143,51 @@ function Remove-LgStartup {
         try { Write-LgStartupLog $message } finally { throw $message }
     }
     if(Test-Path -LiteralPath $shortcutPath){Remove-Item -LiteralPath $shortcutPath; $removed+='shortcut'}
+    if(Test-Path -LiteralPath $menuPath){Remove-Item -LiteralPath $menuPath; $removed+='Start menu entry'}
     if(Test-Path -LiteralPath $consentPath){Remove-Item -LiteralPath $consentPath; $removed+='consent'}
     Write-LgStartupLog "removed: $(if($removed){$removed -join ', '}else{'nothing'})"
     "startup: removed $(if($removed){$removed -join ' and '}else{'nothing (none present)'}). A keeper that is running now keeps running; stop it with always_on.ps1 -Action stop."
 }
 if($Action -eq 'remove'){
     try { Remove-LgStartup } catch { Write-Warning $_.Exception.Message; exit 1 }
+    return
+}
+# The Startup folder's shortcut, which runs -Action launch at sign-in (install and enable).
+function New-LgStartupShortcut {
+    $shell=New-Object -ComObject WScript.Shell
+    $link=$shell.CreateShortcut($shortcutPath)
+    $link.TargetPath=(Get-Process -Id $PID).Path
+    $link.Arguments="-NoProfile -WindowStyle Hidden -File `"$PSCommandPath`" -Action launch -StateDirectory `"$StateDirectory`""
+    $link.WorkingDirectory=$PSScriptRoot; $link.WindowStyle=7; $link.Description='Liquid Glass Taskbar: start the always-on keeper at sign-in'
+    $link.Save()
+}
+# The Start menu entry for the tray panel (P2), so a panel that was quit can be opened again.
+function New-LgMenuShortcut([string]$panel) {
+    [IO.Directory]::CreateDirectory($ProgramsDirectory) | Out-Null
+    $shell=New-Object -ComObject WScript.Shell
+    $link=$shell.CreateShortcut($menuPath)
+    $link.TargetPath=$panel; $link.Arguments=''; $link.WorkingDirectory=(Split-Path -Parent $panel)
+    $link.Description='Liquid Glass: the tray panel'; $link.IconLocation="$panel,0"
+    $link.Save()
+}
+if($Action -eq 'disable'){
+    if(Test-Path -LiteralPath $shortcutPath){
+        Remove-Item -LiteralPath $shortcutPath; Write-LgStartupLog 'disabled: shortcut removed, consent kept'
+        'startup: start at sign-in off (the shortcut removed, the consent kept). Turn it on again with: startup.ps1 -Action enable'
+    } else { 'startup: start at sign-in is already off (no shortcut)' }
+    return
+}
+if($Action -eq 'enable'){
+    $consent=Read-LgConsent
+    if(!$consent){throw 'No saved consent: run -Action install first'}
+    $identity=Get-LgBuildIdentity $consent.runtime_directory
+    if(!$identity -or $identity.dll_sha256 -ne $consent.dll_sha256 -or $identity.host_sha256 -ne $consent.host_sha256){
+        throw "The build in $($consent.runtime_directory) changed or is missing since consent was given; run install again"
+    }
+    if(!(Test-Path -LiteralPath $StartupDirectory)){throw "Startup folder not found: $StartupDirectory"}
+    New-LgStartupShortcut
+    Write-LgStartupLog "enabled for $($consent.runtime_directory)"
+    "startup: start at sign-in on, with the saved consent for $($consent.runtime_directory)."
     return
 }
 if($Action -eq 'install'){
@@ -156,6 +218,10 @@ if($Action -eq 'install'){
         $consent.shell_banners=[bool]$AllowShellBanners
         $consent.shell_jumplists=[bool]$AllowJumpLists
     }
+    if($PanelPath){
+        if(![IO.Path]::IsPathFullyQualified($PanelPath) -or $PanelPath.Contains('"') -or !(Test-Path -LiteralPath $PanelPath -PathType Leaf)){throw 'PanelPath must be the absolute path of lg_panel.exe'}
+        $consent.panel_path=[IO.Path]::GetFullPath($PanelPath); $consent.panel_sha256=Get-LgPanelHash $PanelPath
+    }
     if($DwmDirectory -and !$AllowDwmFakeGlass){throw 'The DWM fake glass needs its consent switch: -AllowDwmFakeGlass (an adapter loaded into DWM at each sign-in by a task with highest privileges)'}
     if($AllowDwmFakeGlass){
         if(!$DwmDirectory -or ![IO.Path]::IsPathFullyQualified($DwmDirectory) -or $DwmDirectory.Contains('"')){throw 'DwmDirectory must be an absolute adapter build directory'}
@@ -166,15 +232,12 @@ if($Action -eq 'install'){
     }
     $temporary=$consentPath+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
     [IO.File]::WriteAllText($temporary,($consent | ConvertTo-Json),[Text.UTF8Encoding]::new($false)); [IO.File]::Move($temporary,$consentPath,$true)
-    $shell=New-Object -ComObject WScript.Shell
-    $link=$shell.CreateShortcut($shortcutPath)
-    $link.TargetPath=(Get-Process -Id $PID).Path
-    $link.Arguments="-NoProfile -WindowStyle Hidden -File `"$PSCommandPath`" -Action launch -StateDirectory `"$StateDirectory`""
-    $link.WorkingDirectory=$PSScriptRoot; $link.WindowStyle=7; $link.Description='Liquid Glass Taskbar: start the always-on keeper at sign-in'
-    $link.Save()
-    Write-LgStartupLog "installed for $($consent.runtime_directory)"
+    New-LgStartupShortcut
+    if($PanelPath){ New-LgMenuShortcut $consent.panel_path }
+    Write-LgStartupLog "installed for $($consent.runtime_directory)$(if($PanelPath){" with the panel $($consent.panel_path)"})"
     "startup: installed. At the next sign-in the keeper starts with build $($consent.runtime_directory) at $FramesPerSecond fps."
     if($ShellGlassDirectory){"Then the shell glass for Start$(if($AllowShellFlyouts){', Search, Notification Center and Quick Settings'}else{' and Search'})$(if($AllowShellBanners){', notification banners'})$(if($AllowJumpLists){', taskbar jump lists'}) starts with build $($consent.shell_glass_directory)."}
+    if($PanelPath){"The tray panel starts with it at sign-in, and the Start menu has an entry for it: $($consent.panel_path)."}
     if($AllowDwmFakeGlass){"The DWM fake glass is attached at each sign-in from a copy of $($consent.dwm_directory) (switch: style.ps1 surfaces dwm=on|off)."}
     "Saved consent: $consentPath. Undo with: startup.ps1 -Action remove"
     return
@@ -192,8 +255,11 @@ try {
     $arguments=@{Action='start';RuntimeDirectory=$consent.runtime_directory;FramesPerSecond=[int]$consent.frames_per_second;StateDirectory=$StateDirectory;
         ExclusiveDiagnosticsOwner=$true;AllowWholeTaskbarCaptureExclusion=$true;AllowNativeBackgroundReplacement=$true}
     $withShell=Test-LgShellConsent $consent
+    $namesPanel=$consent.PSObject.Properties.Name -contains 'panel_path' -and $consent.panel_path
+    $panel=Get-LgConsentPanel $consent
     if($DryRun){
         "would start: always_on.ps1 $(($arguments.GetEnumerator() | Sort-Object Name | ForEach-Object { "-$($_.Name) $($_.Value)" }) -join ' ')"
+        if($panel){"and before it the panel: $panel --sign-in"} elseif($namesPanel){'panel: refused, it changed since consent was given'}
         if($withShell){"then: shell_glass.ps1 -Action start -Directory $($consent.shell_glass_directory) -StateDirectory $StateDirectory -AllowShellGlass$(if(Test-LgFlyoutConsent $consent){' -AllowShellFlyouts'})$(if(Test-LgBannerConsent $consent){' -AllowShellBanners'})$(if(Test-LgJumpListConsent $consent){' -AllowJumpLists'})"}
         elseif($consent.PSObject.Properties.Name -contains 'shell_glass' -and $consent.shell_glass){'shell glass: refused, its build changed since consent was given'}
         return
@@ -205,6 +271,11 @@ try {
         if([DateTime]::UtcNow -ge $deadline){Write-LgStartupLog "launch refused: no taskbar after $TaskbarWaitSeconds s"; return}
         Start-Sleep -Seconds 2
     }
+    # The panel first, so its icon shows the glass starting (a second panel exits by itself).
+    if($panel){
+        try { Start-Process -FilePath $panel -ArgumentList '--sign-in' -WorkingDirectory (Split-Path -Parent $panel) | Out-Null; Write-LgStartupLog "panel started: $panel" }
+        catch { Write-LgStartupLog "panel not started: $($_.Exception.Message)" }
+    } elseif($namesPanel){ Write-LgStartupLog "panel refused: $($consent.panel_path) changed or is missing since consent was given; run install again" }
     Start-Sleep -Seconds $SettleSeconds
     $output=& $keeper @arguments 2>&1
     Write-LgStartupLog "launch: $($output -join ' ')"

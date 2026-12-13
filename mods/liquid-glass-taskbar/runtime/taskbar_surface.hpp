@@ -826,6 +826,10 @@ public:
     static constexpr long long answer_wait_us=400;
     // The last capture kick (the sprite's opacity changed): XAML draws a frame for it, which the quiet dispatch ignores.
     static inline ULONGLONG last_kick{};
+    // The monitor a full-screen window in front covers (Runtime::read_fullscreen), or empty. A taskbar on it that has
+    // drawn once draws nothing more until it is uncovered (2026-12-12), and then reads its shapes and draws at once.
+    static inline RECT covering{};
+    bool was_covered_{};
     // Answers. The last one says whether the backdrop moves; a picture held back is drawn when its answer (or a later
     // picture's) says it differs from the drawn one, and dropped when it is the same.
     void collect_answers() {
@@ -845,6 +849,10 @@ public:
     void quiet_draw(Settings const& config,ULONGLONG time) {
         lg_census::Scope shapes_part(lg_census::tb_shapes);
         collect_answers();
+        // Under a full-screen window (a game): nothing to draw, nothing read; a snapshot asked for is still taken.
+        { RECT inside{}; const bool under=presents && IntersectRect(&inside,&covering,&rect_) && EqualRect(&inside,&rect_);
+          if(under && snapshot_request==snapshot_done) { was_covered_=true; return; }
+          if(was_covered_) { was_covered_=false; watch_until_=std::max(watch_until_,time+watch_ms); } }
         // A new picture in the source. Before the first present the drawn copy is empty: drawn at once.
         if(source_->content!=seen_content_) {
             seen_content_=source_->content;

@@ -43,6 +43,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -181,13 +182,14 @@ bool same(X::CornerRadius const& a,X::CornerRadius const& b) {
 bool same(X::Thickness const& a,X::Thickness const& b) {
     return std::abs(a.Left-b.Left)<0.01 && std::abs(a.Top-b.Top)<0.01 && std::abs(a.Right-b.Right)<0.01 && std::abs(a.Bottom-b.Bottom)<0.01;
 }
-X::CornerRadius rounder(X::CornerRadius const& c,double w,double h,double panel_radius) {
+// capsules false: never capsule ends, the panel's radius at least (a notification's plate, below).
+X::CornerRadius rounder(X::CornerRadius const& c,double w,double h,double panel_radius,bool capsules=true) {
     const double side=std::min(w,h),cap=side/2;
     // Even: the round corners are all alike (Quick Settings' split tiles are two halves, each
     // round on its outer side only; as capsule ends they make one capsule).
     const double corners[4]{c.TopLeft,c.TopRight,c.BottomRight,c.BottomLeft}; double first{}; bool even{true};
     for(double r:corners) if(r>0) { if(first==0) first=r; else even=even && std::abs(r-first)<0.01; }
-    auto up=[&](double r){ return r<=0 ? 0.0 : (even && side<=capsule_side) ? cap : std::min(cap,std::max(r,panel_radius)); };
+    auto up=[&](double r){ return r<=0 ? 0.0 : (capsules && even && side<=capsule_side) ? cap : std::min(cap,std::max(r,panel_radius)); };
     return {up(c.TopLeft),up(c.TopRight),up(c.BottomRight),up(c.BottomLeft)};
 }
 // A window-mode card's own fill and corner: a Grid (Notification Center, Quick Settings), a Border
@@ -1087,7 +1089,10 @@ void reshape_one(Plane& p,X::DependencyObject const& at,X::FrameworkElement cons
         const bool known=it!=p.shaped.end() && it->second.rounded && same(radius,it->second.applied);
         if(!(known && std::abs(w-it->second.width)<0.5 && std::abs(h-it->second.height)<0.5)) {
             const auto original=known ? it->second.original : radius;
-            auto want=rounder(original,w,h,p.radius);
+            // A notification's plate (Notification Center's #ItemOpaquePlating, 4 DIP natively) is a card like
+            // the notifications above and below it, 8 DIP (2026-12-10: a one-line notification's, 328x28,
+            // was made a pill, the capsule rule being for buttons and rows).
+            auto want=rounder(original,w,h,p.radius,fe.Name()!=L"ItemOpaquePlating");
             // The music card's album cover (#ThumbnailImage's frame) uses a smaller corner radius than the
             // rest of the card (2026-11-23).
             // The rule above made a square cover 8 DIP and a wide one (58.4x32.8) a capsule; 6 DIP,
@@ -1374,8 +1379,24 @@ void page_switch(std::shared_ptr<Plane> const& plane) {
 // The window's region (above): the shell's own box, as found, while the glass is down; widened by the
 // glass's growth while it is up. Not cut to the window's size: Quick Settings' window is narrower while
 // closed (450 px, 565 shown), and a region cut to that clipped the glass's right side at the next opening.
+// Its top reaches the highest card shown, glass up or down (2026-12-10). At most openings Notification
+// Center's shell first has a box round its closed layout (from 1057 px of 1380 on the owner's PC: the
+// calendar's lower part only) and sets its open one 5 to 15 ms after the glass is up; once the second never
+// reached the window (or came between this TAP's read and its write, which put the old one back), and that
+// opening showed the calendar cut through its second row of dates, glass and content, for 21 s. The box
+// put back after an opening kept it for the next. Only the top: the shell's sides and bottom were never
+// short, and a slide (sideways, or up from below the screen) would move them on every frame.
+LONG cards_top(Plane const& p) {
+    LONG top=LONG_MAX; if(!p.channel) return top;
+    for(int i=0;i<lg_shell::max_islands;++i) {
+        auto const& r=p.channel->island[i];
+        if(r.width>0 && r.height>0) top=std::min<LONG>(top,LONG(p.channel->layout_y)+r.y);
+    }
+    return top;
+}
 RECT region_wanted(Plane const& p,RECT const& native) {
-    RECT box=native; if(!p.hidden || !p.channel) return box;
+    RECT box=native; if(!p.channel) return box;
+    box.top=std::max(0L,std::min(box.top,cards_top(p))); if(!p.hidden) return box;
     const float scale=std::max(1,int(p.channel->scale_percent))/100.0F; float grow[4]{};
     for(int i=0;i<lg_shell::max_islands;++i) if(p.channel->shape_radius[i]>0) for(int s=0;s<4;++s) grow[s]=std::max(grow[s],p.channel->shape_grow[i][s]/100.0F);
     auto px=[&](float dip){ return LONG(std::ceil(dip*scale))+2; };
@@ -1398,8 +1419,9 @@ void fit_region(Plane& p) {
     HRGN r=CreateRectRgn(wanted.left,wanted.top,wanted.right,wanted.bottom); if(!r) return;
     if(!SetWindowRgn(p.window,r,TRUE)) { DeleteObject(r); return; }
     p.region_ours=!EqualRect(&wanted,&p.native_box); p.our_box=wanted;
-    wchar_t row[160]; swprintf_s(row,L"window region %ld,%ld-%ld,%ld (native %ld,%ld-%ld,%ld)",wanted.left,wanted.top,wanted.right,wanted.bottom,
-        p.native_box.left,p.native_box.top,p.native_box.right,p.native_box.bottom); note(row);
+    const LONG top=cards_top(p);
+    wchar_t row[200]; swprintf_s(row,L"window region %ld,%ld-%ld,%ld (native %ld,%ld-%ld,%ld%ls)",wanted.left,wanted.top,wanted.right,wanted.bottom,
+        p.native_box.left,p.native_box.top,p.native_box.right,p.native_box.bottom,top<p.native_box.top ? (L"; the cards from "+std::to_wstring(top)).c_str() : L""); note(row);
 }
 // From a frame or a layout pass: a region the shell set is fitted right after (queued, so no window
 // message is sent from inside the shell's frame).

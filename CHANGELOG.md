@@ -6,6 +6,43 @@ will follow Semantic Versioning once distributable artifacts exist.
 
 ## [Unreleased]
 
+## [0.2.1-preview.1] - 2026-12-13
+
+A tray control panel, and the glass out of the way of full-screen games. Before it shipped, the panel passed a gate
+on a 24H2 VM (200 cycles of its controls through UI Automation, 20 Explorer restarts, sleep and wake, a real sign-in)
+and a real sign-in and a Modern Standby sleep on its author's PC.
+
+### Added
+
+- The tray panel, `lg_panel.exe`: an icon in the notification area (a glass tile for classic corners, a bead for
+  round ones; on, starting, paused or off, and attention) with a menu for pause and resume, profiles, the backdrop
+  and the logs, and a settings window with pages for the status, the surfaces and profiles, the look (each style
+  key with its range), the DWM part, and about. The window is system XAML in a process of its own, made only while
+  it is open; the tray icon costs about 2 MB and no CPU that shows.
+- Setup from the panel: a first start with nothing set up opens its Set up page, with each consent in
+  DISCLOSURE.md's words, and runs INSTALL.md's steps from the release folder. Its About page removes Liquid Glass.
+- The panel starts the glass at sign-in and has a Start menu entry (`startup.ps1 -PanelPath`; it is started only
+  while its SHA-256 matches the one in your consent). `startup.ps1 -Action disable` and `enable` turn the sign-in
+  start off and on and keep the consent; `session_host --style` changes the look while the glass is paused.
+
+### Fixed
+
+- Borderless full-screen games had uneven frame times with the glass on (CS2 with G-Sync: 99.9th percentile 28 ms
+  against 11 ms paused), though they kept their direct path to the screen. Under a full-screen window in front, the
+  taskbar now draws nothing, ends its live capture at once and skips its environment checks, and the shell glass
+  stops reading the monitor's colour; on leaving the window the taskbar draws again on its next tick. With the fix,
+  on and paused measure the same (about 12 ms).
+- Notification Center: the calendar's top could be cut off (the window's region kept the shell's closed layout),
+  and a one-line notification's plate was drawn as a capsule.
+- The keeper retries replacing its state file, and an error in its loop is logged instead of ending it silently.
+- The DWM part on a PC where it had never run before: its install made its data folder
+  (`%ProgramData%\LiquidGlass\dwm`) with ProgramData's inherited permissions, which let other accounts add files,
+  and the launcher rightly refused that folder, so the fake glass never attached and its removal stopped half way.
+  The folder is now made with the launcher's own permissions, and one made the old way is given them at the next
+  install, removal or sign-in.
+- Removing the DWM part left empty `LiquidGlass\dwm` folders in Program Files; they now go with the last installed
+  copy.
+
 ## [0.2.0-preview.1] - 2026-12-09
 
 The first public source preview, under the MIT licence. Before it shipped, it passed a 12-hour gate on its author's
@@ -22,7 +59,6 @@ hour for comparison.
 - A minidump of Explorer when the taskbar's thread stops answering for 5 seconds.
 - The release tools: `tools/release/export.ps1` (the allowlisted public source, with a scrub check) and
   `tools/release/build.ps1` (the release zip with a manifest).
-
 - File Explorer's caption buttons on the glass: minimize, maximize and close are drawn over it, and Windows' own
   buttons underneath still take the clicks.
 

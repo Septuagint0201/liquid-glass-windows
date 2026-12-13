@@ -113,7 +113,12 @@ foreach($t in $targets){ $record.hosts[$t]=[ordered]@{phase='starting';runs=0;ea
 function Write-LgShell([string]$text) {
     $record.updated=[DateTime]::UtcNow.ToString('o')
     $temporary=$statePath+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
-    [IO.File]::WriteAllText($temporary,($record | ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false)); [IO.File]::Move($temporary,$statePath,$true)
+    [IO.File]::WriteAllText($temporary,($record | ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false))
+    # Readers (status, the tray panel) may hold the file at that moment: try again briefly (2026-12-10).
+    for($try=1;;++$try){
+        try { [IO.File]::Move($temporary,$statePath,$true); break }
+        catch [IO.IOException],[UnauthorizedAccessException] { if($try -ge 20){ Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue; throw }; Start-Sleep -Milliseconds 50 }
+    }
     if($text){
         if((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -gt 262144){[IO.File]::Move($logPath,(Join-Path $own 'log.old.txt'),$true)}
         [IO.File]::AppendAllText($logPath,"$($record.updated) $text$([Environment]::NewLine)",[Text.UTF8Encoding]::new($false))

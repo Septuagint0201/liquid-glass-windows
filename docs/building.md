@@ -34,10 +34,16 @@ Use the folder printed on the taskbar build's `BUILD PASS` line.
 ```powershell
 ./mods/liquid-glass-start-menu/runtime/build.ps1 -RuntimeBuild 'out/verify/taskbar-runtime/<stamp>'
 ./mods/liquid-glass-dwm/adapter/build.ps1
+./mods/liquid-glass-panel/build.ps1
 ```
 
 The shell build uses the same shader tree as the taskbar build. It writes to
 `out/verify/shell-glass/<stamp>`. The DWM build writes to `out/m6/build/<stamp>`.
+The tray panel writes `lg_panel.exe` to `out/verify/panel/<stamp>`; build it from
+the same commit as the taskbar runtime, whose control channel it reads.
+
+`tools/release/build.ps1` runs all four from a clean commit and makes the
+release zip, with `lg_panel.exe` at its top.
 
 ## Check the DWM pins
 

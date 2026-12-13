@@ -2,12 +2,12 @@
 <#
 The release build (docs/release-review-2026-12-04.md, "The build"). From a clean commit (it refuses a tree with
 changes unless -AllowDirty, which marks the result as not releasable), it:
-  1. builds the taskbar runtime (-Flyouts -NoDebugLayer), the shell glass against it, and the DWM adapter, each with
+  1. builds the taskbar runtime (-Flyouts -NoDebugLayer), the shell glass against it, the DWM adapter and the tray panel, each with
      its own build script (docs/building.md); -Compiler is passed on when given;
   2. runs the DWM pin-table checks when their inputs exist on this PC (out/pins/table.json, the reference module
      copies), and says so when they are skipped;
   3. lays out the package in the folder layout the scripts expect (mods\... for the scripts, out\... for the builds),
-     with LICENSE, README.md, DISCLOSURE.md, SECURITY.md and an INSTALL.md naming the exact build folders;
+     with LICENSE, README.md, DISCLOSURE.md, SECURITY.md, lg_panel.exe at the top and an INSTALL.md naming the exact build folders;
   4. writes manifest.json (version, commit, toolchain, SHA-256 and size of every file) and zips the package as
      out\release\<version>\liquid-glass-<version>.zip, with its SHA-256 beside it.
 Nothing is installed, started or published.
@@ -48,6 +48,9 @@ try {
     '=== DWM adapter'
     $dwm = Invoke-Build (Join-Path $repo 'mods\liquid-glass-dwm\adapter\build.ps1') $compilerArgs '^([A-Za-z]:\\.+\\out\\m6\\build\\[^\\]+)$'
     "  $dwm"
+    '=== tray panel'
+    $panel = Invoke-Build (Join-Path $repo 'mods\liquid-glass-panel\build.ps1') $compilerArgs '^BUILD PASS: (.+)$'
+    "  $panel"
     '=== DWM pin table'
     $checks = [ordered]@{}
     if (Test-Path -LiteralPath (Join-Path $repo 'out\pins\table.json')) {
@@ -88,6 +91,9 @@ try {
     }
     # The DWM part's install copies dwm_startup.ps1 from the adapter build folder: keep it there too.
     Put (Join-Path $repo 'mods\liquid-glass-dwm\adapter\dwm_startup.ps1') (Join-Path $builds.dwm.to 'dwm_startup.ps1')
+    # The tray panel at the top of the package, where "extract, run lg_panel.exe" finds it: it takes the folder above
+    # it that holds mods\ as its release folder, and reads the builds from manifest.json there.
+    Put (Join-Path $panel 'lg_panel.exe') 'lg_panel.exe'
 
     $install = @"
 # Installing Liquid Glass $Version
@@ -95,27 +101,45 @@ try {
 Read [DISCLOSURE.md](DISCLOSURE.md) first: it lists what runs inside Explorer, the shell hosts and (optionally) DWM.
 Windows 11 x64, builds 22631 (23H2), 26100 (24H2), 26200 (25H2) or 26300 (26H2). PowerShell 7 (``pwsh``).
 
-1. Extract the zip to a folder of your own, for example ``%LOCALAPPDATA%\Programs\LiquidGlass``, and in that folder:
+## With the panel
+
+1. Check the zip: ``(Get-FileHash liquid-glass-$Version.zip).Hash`` must match the ``.sha256`` file beside it.
+2. Unblock the zip (its Properties, Unblock; or ``Unblock-File liquid-glass-$Version.zip``), then extract it to a
+   folder of your own, for example ``%LOCALAPPDATA%\Programs\LiquidGlass``.
+3. Run ``lg_panel.exe`` in that folder. Its Set up page shows each consent in DISCLOSURE.md's words; tick the ones
+   you give and choose "Set up and start". It runs the steps below for you, with the consents you ticked; the DWM
+   part asks for administrator rights. The panel stays in the notification area and starts with the glass at each
+   sign-in; the Start menu has a "Liquid Glass" entry.
+4. Change the look, pause or resume: the panel (its menu, and its window's pages).
+5. Remove: "Remove Liquid Glass…" on the panel's About page takes out the sign-in start, the Start menu entry and the
+   DWM part, and stops the glass. Sign out and back in before you delete the folder: Explorer and the shell hosts keep
+   the glass's DLLs loaded until they restart. Your settings stay in ``%LOCALAPPDATA%\LiquidGlass`` until you delete it,
+   and the DWM part's settings and logs in ``%ProgramData%\LiquidGlass`` (deleting that one needs administrator rights).
+
+## From the command line (scripted installs)
+
+1. In the extracted folder:
 
        Get-ChildItem -Recurse | Unblock-File
        pwsh -File mods\liquid-glass-start-menu\runtime\grant_access.ps1 -Directory "`$PWD\$($builds.shell.to)"
 
-2. Install the sign-in start and start now (taskbar and shell glass):
+2. Install the sign-in start and start now (taskbar and shell glass, with the panel):
 
-       pwsh -File mods\liquid-glass-taskbar\runtime\startup.ps1 -Action install -RuntimeDirectory "`$PWD\$($builds.taskbar.to)" -FramesPerSecond 60 -ExclusiveDiagnosticsOwner -AllowWholeTaskbarCaptureExclusion -AllowNativeBackgroundReplacement -ShellGlassDirectory "`$PWD\$($builds.shell.to)" -AllowShellGlass -AllowShellFlyouts -AllowShellBanners -AllowJumpLists
+       pwsh -File mods\liquid-glass-taskbar\runtime\startup.ps1 -Action install -RuntimeDirectory "`$PWD\$($builds.taskbar.to)" -FramesPerSecond 60 -ExclusiveDiagnosticsOwner -AllowWholeTaskbarCaptureExclusion -AllowNativeBackgroundReplacement -ShellGlassDirectory "`$PWD\$($builds.shell.to)" -AllowShellGlass -AllowShellFlyouts -AllowShellBanners -AllowJumpLists -PanelPath "`$PWD\lg_panel.exe"
        pwsh -File mods\liquid-glass-taskbar\runtime\startup.ps1 -Action launch
 
-   Optional, File Explorer's fake glass through DWM (asks for administrator rights once): add
-   ``-DwmDirectory "`$PWD\$($builds.dwm.to)" -AllowDwmFakeGlass`` to the install line.
+   Without ``-PanelPath`` nothing but the glass starts at sign-in. Optional, File Explorer's fake glass through DWM
+   (asks for administrator rights once): add ``-DwmDirectory "`$PWD\$($builds.dwm.to)" -AllowDwmFakeGlass`` to the
+   install line.
 
 3. Change the look: ``pwsh -File mods\liquid-glass-taskbar\runtime\style.ps1 show`` prints it; ``style.ps1 set``,
    ``profile``, ``backdrop`` and ``surfaces`` change it (the comments at the top of style.ps1 list the keys).
 
-4. Remove: ``pwsh -File mods\liquid-glass-taskbar\runtime\startup.ps1 -Action remove`` takes out the sign-in start
-   and the DWM part. Then ``pwsh -File mods\liquid-glass-taskbar\runtime\always_on.ps1 -Action stop`` stops the glass
-   that is running now (the shell glass stops with it). Sign out and back in before you delete the folder: Explorer
-   and the shell hosts keep the glass's DLLs loaded until they restart. Your settings stay in
-   ``%LOCALAPPDATA%\LiquidGlass`` until you delete it.
+4. Remove: ``pwsh -File mods\liquid-glass-taskbar\runtime\startup.ps1 -Action remove`` takes out the sign-in start,
+   the Start menu entry and the DWM part. Then
+   ``pwsh -File mods\liquid-glass-taskbar\runtime\always_on.ps1 -Action stop`` stops the glass that is running now
+   (the shell glass stops with it), and Quit in the panel's menu closes the panel. Sign out and back in before you
+   delete the folder, as above.
 
 This is a preview. Known issues and limits: [README.md](README.md).
 "@
@@ -128,7 +152,7 @@ This is a preview. Known issues and limits: [README.md](README.md).
     $manifest = [ordered]@{
         name = 'Liquid Glass'; version = $Version; commit = $sha; releasable = -not $dirty
         built_utc = [DateTime]::UtcNow.ToString('o'); compiler = $clangVersion
-        builds = [ordered]@{ taskbar = $builds.taskbar.to; shell = $builds.shell.to; dwm = $builds.dwm.to }
+        builds = [ordered]@{ taskbar = $builds.taskbar.to; shell = $builds.shell.to; dwm = $builds.dwm.to; panel = 'lg_panel.exe' }
         checks = $checks; files = @($files) }
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pkg 'manifest.json') -Encoding utf8
 
