@@ -3,7 +3,7 @@
 Real-time liquid glass on Windows 11's own shell: a refractive, blurred, light-catching glass that shows what is
 really behind it, drawn on the GPU (C++23, Direct3D 11, DirectComposition, HLSL).
 
-> **Status: public source preview `0.2.2-preview.1` (2026-12-14).** It works and is in daily use on its author's PC,
+> **Status: public source preview `0.2.3-preview.1` (2026-12-15).** It works and is in daily use on its author's PC,
 > but it changes how Windows draws its shell from inside Windows' own processes. Read
 > [DISCLOSURE.md](DISCLOSURE.md) before you run it, and [Known issues](#known-issues) below.
 

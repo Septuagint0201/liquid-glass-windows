@@ -6,6 +6,19 @@ will follow Semantic Versioning once distributable artifacts exist.
 
 ## [Unreleased]
 
+## [0.2.3-preview.1] - 2026-12-15
+
+The taskbar's glass on 24H2, 25H2 and 26H2.
+
+### Fixed
+
+- With a centred taskbar on 24H2, 25H2 and 26H2, the taskbar's glass could reach from the screen's left edge to
+  the Start button, and could stay so until Explorer restarted. The taskbar keeps the buttons it takes out of its
+  row (a closed window's, the widgets button once widgets are turned off) as children that are still visible and
+  keep their size, parked about 10,000 DIPs off the screen until it uses them again, and the glass counted them as
+  buttons. It now leaves out what lies off the bar. Reproduced on a 26H2 VM by turning widgets off, and checked
+  there with the fix; a 24H2 VM showed the taskbar parking buttons the same way.
+
 ## [0.2.2-preview.1] - 2026-12-14
 
 The DWM part on the newest Windows update.

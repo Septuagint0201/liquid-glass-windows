@@ -85,6 +85,8 @@ class TaskbarLayout final {
     // Windows' attention colour). Empty for the search box and the tray.
     struct Watch { std::vector<X::VisualStateGroup> groups; X::FrameworkElement indicator{nullptr}; };
     std::vector<Watch> watches_; bool attention_logged_{};
+    // Parallel to borders_: the row item each border belongs to (its class name), for the off-bar note.
+    std::vector<std::wstring> owners_; size_t off_logged_{}; int off_notes_{};
     std::vector<Highlight> hidden_;              // Every border we hid, for restore.
     int child_count_{-1}; ULONGLONG next_scan_{}; bool hiding_{};
     // Desktop switch (2026-11-18): the application buttons slide in from the side
@@ -114,11 +116,22 @@ class TaskbarLayout final {
         const float w=std::max(row_right_-row_left_,1.0F),f=switch_dir_>0 ? (row_right_-cx)/w : (cx-row_left_)/w;
         return switch_wave_ms*std::clamp(f,0.0F,1.0F);
     }
+    // The row keeps the items it takes out (a closed window's button, the widgets button once widgets are turned
+    // off) as its children, still Visible and at their size, arranged far outside the bar at about -10000,-10000
+    // until it uses them again: ItemsRepeater's recycling (seen 2026-12-14 on 26H2, Taskbar.View 2610, and on
+    // 2026-12-15 on 24H2). Counted as buttons, they took a centred taskbar's island to the screen's left edge until
+    // Explorer restarted.
+    static bool off_bar(Rect const& r,float width,float height) { return r.right<=0 || r.bottom<=0 || r.left>=width || r.top>=height; }
+    bool off_bar(Rect const& r) const {
+        auto fe=content_.try_as<X::FrameworkElement>();
+        return fe ? off_bar(r,float(fe.ActualWidth()),float(fe.ActualHeight())) : off_bar(r,1e9F,1e9F);
+    }
     void animate_new_buttons() {
         const float elapsed=float(clock_ms()-switch_at_); if(elapsed>250) return;
         std::vector<std::pair<X::UIElement,float>> fresh;
         each_app_button([&](X::FrameworkElement const& button) {
-            const auto r=bounds(button); row_left_=std::min(row_left_,r.left); row_right_=std::max(row_right_,r.right);
+            const auto r=bounds(button); if(off_bar(r)) return;
+            row_left_=std::min(row_left_,r.left); row_right_=std::max(row_right_,r.right);
             if(std::find(animated_.begin(),animated_.end(),button)==animated_.end()) fresh.push_back({button,(r.left+r.right)/2});
         });
         for(auto const& [button,cx]:fresh) {
@@ -211,16 +224,16 @@ class TaskbarLayout final {
         fclose(file);
     }
     void scan() {
-        borders_.clear(); watches_.clear();
+        borders_.clear(); watches_.clear(); owners_.clear();
         const int count=X::Media::VisualTreeHelper::GetChildrenCount(repeater_);
         child_count_=count;
         for(int i=0;i<count;++i) {
             auto button=X::Media::VisualTreeHelper::GetChild(repeater_,i).try_as<X::UIElement>();
             if(!button || button.Visibility()!=X::Visibility::Visible) continue;
-            const bool app=winrt::get_class_name(button)==L"Taskbar.TaskListButton";
+            const auto type=winrt::get_class_name(button); const bool app=type==L"Taskbar.TaskListButton";
             for(auto name:{L"BackgroundElement",L"SearchPillBackgroundElement"})
                 if(auto fe=named(button,name,4)) if(auto border=fe.try_as<X::Controls::Border>()) {
-                    borders_.push_back(border); if(hiding_) hide(border);
+                    borders_.push_back(border); owners_.push_back(std::wstring(type)); if(hiding_) hide(border);
                     Watch w; if(app) { try { state_groups(button,3,w.groups); w.indicator=named(button,L"RunningIndicator",8); } catch(...) {} }
                     watches_.push_back(std::move(w));
                 }
@@ -228,7 +241,7 @@ class TaskbarLayout final {
         // Tray: notification icons, chevron, clock and quick-settings buttons.
         if(tray_grid_) {
             std::vector<X::Controls::Border> tray; collect(tray_grid_,L"BackgroundBorder",12,tray);
-            for(auto const& border:tray) { borders_.push_back(border); watches_.push_back({}); if(hiding_) hide(border); }
+            for(auto const& border:tray) { borders_.push_back(border); owners_.push_back(L"tray"); watches_.push_back({}); if(hiding_) hide(border); }
         }
     }
     static float presence(X::Controls::Border const& border,bool search) {
@@ -305,11 +318,13 @@ public:
         Snapshot s;
         constexpr float inset=3,edge=2;
         Rect buttons{1e9F,0,-1e9F,0};
-        bool any_attention{};
+        bool any_attention{}; size_t off{},off_first=SIZE_MAX; Rect off_r{};
         for(size_t b=0;b<borders_.size();++b) {
             auto const& border=borders_[b];
             if(border.ActualWidth()<=0 || border.ActualHeight()<=0) continue;
-            const auto r=bounds(border); const bool search=border.Name()==L"SearchPillBackgroundElement";
+            const auto r=bounds(border);
+            if(off_bar(r,bar_width,bar_height)) { if(!off++) { off_first=b; off_r=r; } continue; } // Recycled (off_bar()).
+            const bool search=border.Name()==L"SearchPillBackgroundElement";
             const bool tray_border=border.Name()==L"BackgroundBorder";
             if(!tray_border) { buttons.left=std::min(buttons.left,r.left); buttons.right=std::max(buttons.right,r.right); }
             const Rect pill{r.left+1,r.top+1,r.right-1,r.bottom-1};
@@ -322,6 +337,13 @@ public:
                 s.attention.push_back(asks ? 1.0F : 0.0F); any_attention|=asks;
             }
             if(!search) { s.targets.push_back(pill); s.target_radius.push_back(radius); s.target_pill.push_back(index); }
+        }
+        if(off!=off_logged_ && off_notes_<12) {
+            ++off_notes_; off_logged_=off; wchar_t line[320];
+            if(off) swprintf_s(line,L"LiquidGlass taskbar row: %zu recycled item(s) off the bar left out, first %s @%.1f,%.1f %.1fx%.1f; buttons %.1f..%.1f of %.1f\n",
+                off,off_first<owners_.size() ? owners_[off_first].c_str() : L"?",off_r.left,off_r.top,off_r.width(),off_r.height(),buttons.left,buttons.right,bar_width);
+            else swprintf_s(line,L"LiquidGlass taskbar row: no recycled item off the bar; buttons %.1f..%.1f of %.1f\n",buttons.left,buttons.right,bar_width);
+            note(line);
         }
         if(any_attention!=attention_logged_) {
             attention_logged_=any_attention; wchar_t line[128];
