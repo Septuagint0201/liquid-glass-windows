@@ -14,6 +14,7 @@
 #include <winrt/Windows.UI.Composition.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -25,6 +26,9 @@ using Preview=X::Hosting::ElementCompositionPreview;
 #ifndef REG_NOTIFY_THREAD_AGNOSTIC
 #define REG_NOTIFY_THREAD_AGNOSTIC 0x10000000L
 #endif
+// The newer taskbar (Taskbar.View 2610, 25H2 and 26H2): its tray is an item of the button row. Set by the layout of the
+// taskbar's first binding; the window preview is presented differently there (lg_flyout::FlyoutManager::preview_window).
+inline std::atomic<bool> newer_taskbar{};
 inline double clock_ms() { LARGE_INTEGER now{},rate{}; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&rate); return double(now.QuadPart)*1000.0/double(rate.QuadPart); }
 // Virtual desktop switches, from Explorer's own record of the current desktop (the registry
 // key it writes as it switches); poll() is cheap until the key changes.
@@ -274,6 +278,7 @@ public:
         // island) hid it. When the tray is in the row, the row's clip reaches over it too (poll).
         if(!tray_frame_ && repeater_) { tray_frame_=typed(repeater_,L"SystemTray.SystemTrayFrame",3); tray_in_row_=bool(tray_frame_); }
         if(tray_frame_) tray_grid_=named(tray_frame_,L"SystemTrayFrameGrid",2);
+        newer_taskbar=tray_in_row_;
         { wchar_t line[160]{}; swprintf_s(line,L"LiquidGlass taskbar layout: tray %s%s\n",!tray_frame_ ? L"not found" : tray_in_row_ ? L"in the button row" : L"beside the button row",
               tray_frame_ && !tray_grid_ ? L", its grid not found" : L""); note(line); }
         if(!content_ || !taskbar_frame_ || !repeater_) throw winrt::hresult_error(E_FAIL,L"taskbar layout identity");

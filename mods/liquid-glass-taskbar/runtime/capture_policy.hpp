@@ -79,7 +79,9 @@ public:
         std::lock_guard lock(mutex_);
         if (revoked_) throw winrt::hresult_error(E_ABORT,L"controller revoked capture consent");
         // A still backdrop lifts the exclusion while the preview is shown (restore); that lease is done.
-        std::erase_if(kept_,[](auto const& kept){ return kept->restored(); });
+        // The window preview of 25H2/26H2 is shown through a new window at each opening (flyout_surface.hpp): a
+        // lease whose window is gone is done too.
+        std::erase_if(kept_,[](auto const& kept){ return kept->restored() || !IsWindow(kept->host()); });
         for (auto const& kept:kept_) if (kept->host()==host && kept->active()) { kept->reapply(); return kept; }
         auto lease=std::make_shared<CapturePolicy>(host); lease->exclude();
         std::erase_if(leases_,[](auto const& old){ return old.expired(); });

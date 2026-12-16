@@ -28,6 +28,20 @@ inline constexpr wchar_t overflow_window_class[]=L"TopLevelWindowForOverflowXaml
 // The window preview's host: this class, no title, on the taskbar's thread, the size of the
 // screen. (Task View and Alt+Tab use the class too, with titles, on another thread.)
 inline constexpr wchar_t preview_window_class[]=L"XamlExplorerHostIslandWindow";
+// The newer taskbar (25H2/26H2, lg_layout::newer_taskbar) shows the same preview island (Taskbar.FlyoutFrame >
+// Canvas #HoverFlyoutCanvas > Grid #HoverFlyoutGrid, the screen's size) through a windowed popup of the taskbar's
+// thread: this class, a rectangle of no size at 0,0, a new window at each opening (2026-12-15 survey on 26H2 M,
+// docs/taskbar-26h2-preview-2026-12-15.md). The thread's tooltips use the class too, with their card's size.
+inline constexpr wchar_t popup_host_class[]=L"Xaml_WindowedPopupClass";
+inline std::atomic<unsigned> clean_logs{}; // "preview backdrop taken" lines written (bounded)
+inline bool is_taskbar_window(HWND w) { wchar_t c[32]{}; return w && GetClassNameW(w,c,32) && std::wstring_view(c)==L"Shell_TrayWnd"; }
+// The taskbar's own window on this thread (the preview's monitor when its window has no size).
+inline HWND taskbar_window() {
+    for(HWND w=FindWindowExW(nullptr,nullptr,L"Shell_TrayWnd",nullptr);w;w=FindWindowExW(nullptr,w,L"Shell_TrayWnd",nullptr)) {
+        DWORD pid{}; if(GetWindowThreadProcessId(w,&pid)==GetCurrentThreadId() && pid==GetCurrentProcessId()) return w;
+    }
+    return nullptr;
+}
 // desktops: the list of virtual desktops shown when the pointer rests on the Task View button.
 enum class Kind { overflow, preview, alttab, desktops, snapassist };
 // A desktop item's list-view presenter draws its own hover backplate in Border children: a
@@ -346,6 +360,26 @@ class FlyoutSurface final {
     UI::Composition::CompositionSurfaceBrush brush_{nullptr};
     liquid_glass::taskbar::CreditPacer pacer_;
     RECT rect_{}; UINT dpi_{},width_{},height_{};
+    // presented_: the newer taskbar's preview (shown through a windowed popup with no size, lg_flyout::popup_host_class),
+    // given the taskbar's own window as its host by FlyoutManager. rect_ is then the taskbar's monitor (the island's
+    // place), dpi_ the island's scale and host_rect_ the taskbar window's rectangle. No capture exclusion is made: the
+    // preview is in captures whatever its window's affinity (see content_visual_).
+    bool presented_{}; RECT host_rect_{};
+    // The newer taskbar's preview is in screen captures whatever its window's display affinity (its window has no size;
+    // 2026-12-15 on 25H2 M and 26H2 M), so its glass would refract itself. Its content (the grid's composition
+    // visual: the card, its title and thumbnail, our plane) is hidden by opacity while the first frames are
+    // captured; the backdrop is then frozen (as with the still backdrop) and the content shown with the glass.
+    UI::Composition::Visual content_visual_{nullptr}; float content_opacity_{1}; bool content_hidden_{};
+    static constexpr unsigned clean_frames=4; static constexpr ULONGLONG clean_ms=80;
+    // Shown with a short fade (the glass is drawn by then); at once when the surface closes.
+    void show_content(bool fade) noexcept {
+        if(!content_hidden_) return; content_hidden_=false;
+        try {
+            if(fade) { auto a=content_visual_.Compositor().CreateScalarKeyFrameAnimation(); a.InsertKeyFrame(0,0); a.InsertKeyFrame(1,content_opacity_);
+                a.Duration(std::chrono::milliseconds(110)); content_visual_.StartAnimation(L"Opacity",a); }
+            else { content_visual_.StopAnimation(L"Opacity"); content_visual_.Opacity(content_opacity_); }
+        } catch(...) { try { content_visual_.Opacity(content_opacity_); } catch(...) {} }
+    }
     uint64_t applied_style_{}; ULONGLONG started_{},first_present_{}; bool linger_{};
 public:
     void linger() noexcept { linger_=true; } // The window hid: the native card may stay hidden a moment.
@@ -434,7 +468,7 @@ private:
     // ours is put back on close.
     RECT native_region_{},our_region_{}; bool region_known_{},measured_{};
     void widen_region() {
-        if(kind_!=lg_flyout::Kind::preview) return;
+        if(kind_!=lg_flyout::Kind::preview || presented_) return;
         HRGN current=CreateRectRgn(0,0,0,0); if(!current) return;
         const int type=GetWindowRgn(host_,current); RECT box{}; GetRgnBox(current,&box); DeleteObject(current);
         if(type!=SIMPLEREGION) return;
@@ -450,7 +484,7 @@ private:
         if(SetWindowRgn(host_,wider,TRUE)) our_region_=want; else DeleteObject(wider);
     }
     void restore_region() noexcept {
-        if(!region_known_ || !host_ || !IsWindow(host_)) return;
+        if(presented_ || !region_known_ || !host_ || !IsWindow(host_)) return;
         HRGN current=CreateRectRgn(0,0,0,0); if(!current) return;
         const int type=GetWindowRgn(host_,current); RECT box{}; GetRgnBox(current,&box); DeleteObject(current);
         if(type==SIMPLEREGION && EqualRect(&box,&our_region_)) {
@@ -709,7 +743,15 @@ public:
         demand(bool(border),L"flyout background identity");
         DWORD pid{}; GetWindowThreadProcessId(host_,&pid);
         demand(pid==GetCurrentProcessId() && IsWindowVisible(host_) && GetWindowRect(host_,&rect_),L"flyout host");
-        dpi_=GetDpiForWindow(host_); const float scale=float(dpi_)/96;
+        host_rect_=rect_; presented_=preview && lg_flyout::is_taskbar_window(host_);
+        HMONITOR monitor=MonitorFromWindow(host_,MONITOR_DEFAULTTONULL);
+        if(presented_) {
+            // The island is the screen's size at its monitor's origin (the taskbar's monitor), at the island's scale.
+            const auto island=root_.XamlRoot(); demand(island && island.RasterizationScale()>0,L"flyout XAML root");
+            MONITORINFO mi{}; mi.cbSize=sizeof(mi); demand(GetMonitorInfoW(monitor,&mi),L"flyout monitor"); rect_=mi.rcMonitor;
+            dpi_=UINT(std::lround(island.RasterizationScale()*96));
+        } else dpi_=GetDpiForWindow(host_);
+        const float scale=float(dpi_)/96;
         width_=rect_.right-rect_.left; height_=rect_.bottom-rect_.top;
         demand(dpi_ && width_>=16 && height_>=16 && (regional ? width_<=8192 && height_<=8192 : width_<=2048 && height_<=2048),L"flyout extent");
         const auto xaml=root_.XamlRoot(); demand(xaml && xaml.Content(),L"flyout XAML root");
@@ -734,6 +776,7 @@ public:
             const float y0=std::clamp(std::floor(corner.Y*scale-above),0.0F,float(height_)),y1=std::clamp(std::ceil(corner.Y*scale+below),0.0F,float(height_));
             demand(x1-x0>=16 && y1-y0>=16,L"flyout background bounds");
             ox_=x0/scale; oy_=y0/scale; tw_=UINT(x1-x0); th_=UINT(y1-y0);
+            if(presented_) { wchar_t pr[200]{}; swprintf_s(pr,L"preview of the newer taskbar: monitor %ld,%ld %ldx%ld, scale %.2f\n",rect_.left,rect_.top,rect_.right-rect_.left,rect_.bottom-rect_.top,scale); lg_flyout::log(pr); }
             wchar_t row[200]{}; swprintf_s(row,snap ? L"snapassist card %.1f,%.1f %.1fx%.1f window %ux%u region %.0f,%.0f %ux%u\n" : alttab ? L"alttab card %.1f,%.1f %.1fx%.1f window %ux%u region %.0f,%.0f %ux%u\n" : desktops ? L"desktops card %.1f,%.1f %.1fx%.1f window %ux%u region %.0f,%.0f %ux%u\n" : L"preview card %.1f,%.1f %.1fx%.1f window %ux%u region %.0f,%.0f %ux%u\n",corner.X,corner.Y,w/scale,h/scale,width_,height_,x0,y0,tw_,th_); lg_flyout::log(row);
         }
         // Diagnostic (2026-11-18): whether Alt+Tab's elements are the same objects at each opening.
@@ -744,14 +787,14 @@ public:
         // closes), so it may lie partly or wholly outside the window here; the window clips it.
         demand(w>=8 && h>=8,L"flyout background bounds");
         MONITORINFO info{}; info.cbSize=sizeof(info);
-        demand(GetMonitorInfoW(MonitorFromWindow(host_,MONITOR_DEFAULTTONULL),&info),L"flyout monitor");
+        demand(GetMonitorInfoW(monitor,&info),L"flyout monitor");
         if(alttab || snap) brushes_=std::make_unique<BackgroundBrushLease>(border,snap);
         else { LingeringBackground::release(kind_); background_=std::make_unique<BackgroundVisibilityLease>(std::vector<Element>{border}); }
         // The window preview's window is excluded at its first opening and stays so until the
         // session ends (Policies::keep): changing its display affinity while it is hidden, as the
         // reset at every close did, left Task View's desktop bar dead (2026-11-20).
         if(snap) start_visual_backdrop(scale); // its own background: no screen capture, no exclusion
-        else { policy_=preview ? policies.keep(host_) : policies.acquire(host_);
+        else { if(!presented_) policy_=preview ? policies.keep(host_) : policies.acquire(host_);
             source_=std::make_unique<lg_live::MonitorSource>(device_,region,false,&item_cache_,slot_,host_); }
         lg_live::OpticalGeometry optical{left,top,w,h,scale,
             float(region.left-info.rcMonitor.left)/scale,float(region.top-info.rcMonitor.top)/scale,
@@ -820,6 +863,7 @@ public:
         // surface was often made before the queued hiding ran, and the panel's items showed
         // until the glass drew); the glass reveals it, or the tick after 110 ms.
         if(kind_==lg_flyout::Kind::alttab) { try { root_visual_=ElementCompositionPreview::GetElementVisual(root_); if(root_visual_.IsVisible()) root_visual_.IsVisible(false); panel_hidden_=true; } catch(...) {} }
+        if(presented_) { content_visual_=ElementCompositionPreview::GetElementVisual(root_); content_opacity_=content_visual_.Opacity(); content_visual_.Opacity(0); content_hidden_=true; }
         check_hresult(DwmFlush()); if(source_) source_->reset_epoch(); started_=GetTickCount64(); // Snap Assist has no source (its still backdrop)
         ++counters_->opens;
         } catch(...) { close(); throw; }
@@ -839,14 +883,17 @@ public:
         // A shell window can stay "visible" while DWM cloaks it; that is hidden too.
         { DWORD cloaked{}; if(SUCCEEDED(DwmGetWindowAttribute(host_,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked) throw lg_session::SuspendSurface{}; }
         if(panel_hidden_ && GetTickCount64()-started_>=110) reveal(); // No glass yet: the panel shows anyway.
-        if(!GetWindowRect(host_,&now) || !EqualRect(&now,&rect_) || GetDpiForWindow(host_)!=dpi_ || !root_.IsLoaded()) {
+        // The newer taskbar's preview: its card collapses as it closes, before its window goes.
+        if(presented_ && (border_.ActualWidth()<8 || border_.ActualHeight()<8)) throw lg_session::SuspendSurface{};
+        const bool rescaled=presented_ ? UINT(std::lround(root_.XamlRoot().RasterizationScale()*96))!=dpi_ : GetDpiForWindow(host_)!=dpi_;
+        if(!GetWindowRect(host_,&now) || !EqualRect(&now,presented_ ? &host_rect_ : &rect_) || rescaled || !root_.IsLoaded()) {
             wchar_t row[200]{}; swprintf_s(row,L"flyout moved: %ld,%ld %ldx%ld -> %ld,%ld %ldx%ld loaded=%d\n",rect_.left,rect_.top,rect_.right-rect_.left,rect_.bottom-rect_.top,
                 now.left,now.top,now.right-now.left,now.bottom-now.top,int(root_.IsLoaded())); lg_flyout::log(row);
             moved=true; throw lg_session::SuspendSurface{};
         }
         const auto config=settings_();
         if(!config.enabled || !config.capture_consent || !config.valid()) throw lg_session::SuspendSurface{};
-        demand(!source_ || source_->frozen() || policy_->active(),L"flyout capture policy changed");
+        demand(!source_ || source_->frozen() || presented_ || policy_->active(),L"flyout capture policy changed");
         unsigned index{}; demand(root_.Children().IndexOf(plane_,index) && root_.Children().Size()==children_,L"flyout tree changed");
         // The plane is laid out inside the root's padding, so its own position (known only after
         // layout) decides where the window-sized texture goes, not the root's origin.
@@ -907,6 +954,11 @@ public:
             }
             (void)source_->poll();
             if(source_->accepted<=2) return;
+            if(presented_ && content_hidden_) {
+                if(source_->accepted<=clean_frames || GetTickCount64()-started_<clean_ms) return;
+                source_->freeze(); show_content(true);
+                if(++lg_flyout::clean_logs<=12) { wchar_t row[120]{}; swprintf_s(row,L"preview backdrop taken with the preview hidden: %u frames, %llu ms\n",source_->accepted,GetTickCount64()-started_); lg_flyout::log(row); }
+            }
             // Still backdrop (see TaskbarSurface): the clean picture is kept and the flyout becomes
             // capture-visible, all while it is shown. A switch back to live applies at its next opening.
             if(!source_->frozen() && lg_runtime::TaskbarSurface::still_backdrop_for(lg_flyout::style())) {
@@ -933,6 +985,7 @@ public:
     }
     bool close() noexcept {
         if(closed_) return true; bool ok=true;
+        show_content(false);
         if(!restore_pills()) ok=false;
         if(background_ && linger_ && suppressed_ && (kind_==lg_flyout::Kind::preview || kind_==lg_flyout::Kind::overflow)) LingeringBackground::hold(kind_,std::move(background_));
         else if(background_ && !background_->restore()) ok=false;
@@ -972,11 +1025,31 @@ class FlyoutManager final {
     // locate_after_: no new locator request before this; the registry is still read every tick.
     ULONGLONG next_check_{},retry_after_{},locate_after_{},seen_{},idle_since_{},bare_since_{}; bool holding_{}; unsigned faults_{},opens_{},restarts_{};
     winrt::weak_ref<UI::Xaml::XamlRoot> preview_top_; // The preview island; its content is rebuilt per showing.
+    // The newer taskbar: once its preview island is located, the grid itself says when a preview opens (its size from
+    // collapsed to the card's; its window comes late, if at all, and capture exclusions do not reach it). A surface
+    // starts then, with the taskbar's window as host, and not again until the grid has been seen collapsed (a preview
+    // sliding out has the card's size too).
+    bool armed_{true};
+    static bool newer() {
+#ifndef LG_RUNTIME_CLASSIC_GLASS
+        return lg_layout::newer_taskbar;
+#else
+        return false;
+#endif
+    }
+    static bool collapsed(Grid const& g) { try { return !g || g.ActualWidth()<8 || g.ActualHeight()<8; } catch(...) { return true; } }
     static HWND preview_window() {
         for(HWND w=FindWindowExW(nullptr,nullptr,lg_flyout::preview_window_class,nullptr);w;w=FindWindowExW(nullptr,w,lg_flyout::preview_window_class,nullptr)) {
             DWORD pid{};
             if(GetWindowThreadProcessId(w,&pid)==GetCurrentThreadId() && pid==GetCurrentProcessId() && IsWindowVisible(w) && GetWindowTextLengthW(w)==0) return w;
         }
+#ifndef LG_RUNTIME_CLASSIC_GLASS
+        // The newer taskbar: the windowed popup of this thread with no size (lg_flyout::popup_host_class).
+        if(lg_layout::newer_taskbar) for(HWND w=FindWindowExW(nullptr,nullptr,lg_flyout::popup_host_class,nullptr);w;w=FindWindowExW(nullptr,w,lg_flyout::popup_host_class,nullptr)) {
+            DWORD pid{}; RECT r{};
+            if(GetWindowThreadProcessId(w,&pid)==GetCurrentThreadId() && pid==GetCurrentProcessId() && IsWindowVisible(w) && GetWindowRect(w,&r) && IsRectEmpty(&r)) return w;
+        }
+#endif
         return nullptr;
     }
     static Grid find_preview_grid(Element const& from,int depth) {
@@ -1007,6 +1080,7 @@ class FlyoutManager final {
         const auto presents=surface_->presents;
         if(std::wstring_view(why)==L"hidden" || std::wstring_view(why)==L"moved") surface_->linger();
         if(surface_->close()) surface_.reset();
+        if(std::wstring_view(why)==L"moved") armed_=true; // started again where the card went
         wchar_t row[160]{}; swprintf_s(row,L"flyout surface closed (%s) presents=%u retained=%d\n",why,presents,int(bool(surface_))); lg_flyout::log(row);
         if(!surface_) idle_since_=GetTickCount64();
     }
@@ -1069,10 +1143,20 @@ public:
         next_check_=now+10; // The opening slide is short; look for the window nearly every frame.
         HWND window{}; const auto kind=only_; Grid root{nullptr};
         if(kind==lg_flyout::Kind::overflow) { window=overflow_window(); if(!window || !IsWindowVisible(window)) { seen_=0; return; } }
+        else if(newer() && preview_top_.get()) {
+            // The newer taskbar, its preview island located: the grid decides (see armed_).
+            try { root=preview_root(); } catch(...) { root=nullptr; preview_top_=nullptr; }
+            if(collapsed(root)) { armed_=true; seen_=0; return; }
+            if(!armed_) return;
+            window=lg_flyout::taskbar_window(); if(!window) return;
+        }
         else {
-            window=preview_window(); if(!window) { seen_=0; return; }
+            window=preview_window();
+            if(!window) { seen_=0; return; }
             if(!seen_) seen_=now;
             try { root=preview_root(); } catch(...) { root=nullptr; preview_top_=nullptr; }
+            // The newer taskbar's first showing (just located): the taskbar's window as host, as above.
+            if(root && newer()) { if(collapsed(root)) { armed_=true; return; } if(!armed_) return; window=lg_flyout::taskbar_window(); if(!window) return; }
             if(!root) {
                 // The island root is known but the grid is not built yet: look again next time.
                 // Known for a while and still no grid under it: the island was replaced, locate again.
@@ -1085,6 +1169,9 @@ public:
             }
         }
         if(!seen_) seen_=now;
+        // The newer taskbar's preview collapses its grid (to about 2x14 DIP) as it closes, about 200 ms before its window
+        // goes: not an opening, and no try that could count as a fault.
+        if(kind==lg_flyout::Kind::preview) { bool collapsed{}; try { collapsed=root && (root.ActualWidth()<8 || root.ActualHeight()<8); } catch(...) {} if(collapsed) return; }
         if(kind==lg_flyout::Kind::overflow) { std::lock_guard lock(lg_flyout::registry.mutex); if(lg_flyout::registry.found) root=lg_flyout::registry.overflow.get(); }
         bool usable{}; try { usable=root && root.IsLoaded(); } catch(...) {}
         if(!usable) {
@@ -1095,7 +1182,7 @@ public:
             }
             return;
         }
-        try { surface_=start(root,window,kind); ++opens_; holding_=true; restarts_=0;
+        try { surface_=start(root,window,kind); ++opens_; holding_=true; restarts_=0; if(kind==lg_flyout::Kind::preview) armed_=false;
             wchar_t row[120]{}; swprintf_s(row,kind==lg_flyout::Kind::preview ? L"preview surface started open=%u seen_to_start=%llu ms start_cost=%llu ms\n" : L"flyout surface started open=%u seen_to_start=%llu ms start_cost=%llu ms\n",opens_,now-seen_,GetTickCount64()-now); lg_flyout::log(row); }
         catch(...) {
             // While the flyout is still opening its layout is not final: wait, do not count a fault.

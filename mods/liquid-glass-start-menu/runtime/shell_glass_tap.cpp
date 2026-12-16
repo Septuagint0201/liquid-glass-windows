@@ -229,7 +229,7 @@ struct Plane {
     std::array<double,lg_shell::max_islands> opacities{-1,-1,-1};
     // Fills the shell set again while the glass was up (keep_cleared), written down; one check queued.
     unsigned refills_told{}; std::atomic<bool> refilling{};
-    bool plane_in_frame{}; unsigned layouts_told{}; // M5b S5: Target::plane_in_frame, and layout lines written
+    bool plane_in_frame{},frame_slides{}; unsigned layouts_told{}; // M5b S5: Target::plane_in_frame, and layout lines written; Target::frame_slides
     X::Controls::Grid plane{nullptr}; C::SpriteVisual sprite{nullptr}; C::CompositionRoundedRectangleGeometry geometry{nullptr};
     winrt::event_token sized{},laid{},rendering{}; bool tracking{}; double radius{8},opacity{1}; bool hidden{},window_mode{};
     // Layout passes since the last frame while shown, and what our reactions changed in them; past 24
@@ -1622,7 +1622,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
         winrt::Windows::UI::Core::CoreDispatcher dispatcher{nullptr};
         if(window_mode) {
             for(int i=0;i<lg_shell::max_islands;++i) { if(found_cards[i]) plane->cards[i]=found_cards[i].as<X::FrameworkElement>(); plane->card_names[i]=std::wstring(target.cards[i]); }
-            plane->cards_change=target.cards_change; plane->clear_cover=target.clear_cover; plane->plane_in_frame=target.plane_in_frame;
+            plane->cards_change=target.cards_change; plane->clear_cover=target.clear_cover; plane->plane_in_frame=target.plane_in_frame; plane->frame_slides=target.frame_slides;
             dispatcher=plane->cards[0].Dispatcher();
         } else { plane->acrylic=found.as<X::Controls::Border>(); dispatcher=plane->acrylic.Dispatcher(); }
         found=nullptr; for(auto& c:found_cards) c=nullptr;
@@ -1652,6 +1652,11 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
             auto& ch=*channel;
             const float scale=plane->plane.XamlRoot() ? float(plane->plane.XamlRoot().RasterizationScale()) : 1.f;
             auto at=plane->plane.TransformToVisual(nullptr).TransformPoint({0,0});
+            // A frame that slides (Target::frame_slides): its layout place, its own transform left out.
+            if(plane->window_mode && plane->frame_slides && plane->parent)
+                if(auto above=X::Media::VisualTreeHelper::GetParent(plane->parent).try_as<X::UIElement>()) {
+                    const auto frame=plane->parent.ActualOffset(),own=plane->plane.ActualOffset();
+                    at=above.TransformToVisual(nullptr).TransformPoint({frame.x+own.x,frame.y+own.y}); }
             if(plane->window_mode && plane->plane.XamlRoot()) {
                 // Stretched to the window: the margins take the plane out to the root's edges.
                 const auto size=plane->plane.XamlRoot().Size(); const double w=plane->plane.ActualWidth(),h=plane->plane.ActualHeight();

@@ -133,6 +133,14 @@ struct Target {
     // banners) left the plane 95 DIP wide in a 396 DIP window, and the glass, anchored to the plane's
     // right edge, drew 301 DIP right of its card (S5's check).
     bool plane_in_frame{};
+    // frame_slides (2026-12-16, Quick Settings on ShellHost): the frame itself slides, by its own RenderTransform (#RootGrid's
+    // CompositeTransform; its parent, the ControlCenterPage, stays), where on 23H2 only the content inside it moves. The
+    // plane is stretched to the window from the frame's layout place, its slide left out, so the plane rides the slide
+    // with the cards and the host follows it by the plane's place per frame, as Start's. Measured with the slide counted in,
+    // the plane was put back to the window while the frame was out below it (355 px down, at a close), and the next
+    // openings came to rest with the plane 355 px above the window and the cards past its foot: the glass stood above
+    // the tiles, cut off straight before the volume row, at every opening but the first after the TAP's insert.
+    bool frame_slides{};
     // title_prefix (M5b S5, jump lists): the window's title starts with `title` and goes on with the
     // app's name ("Jump List for Microsoft Store").
     bool title_prefix{};
@@ -201,7 +209,7 @@ inline constexpr Target jumplists_target{L"jumplists",L"JumpListGrid",L"Jump Lis
 // on 23H2.
 inline constexpr Target quicksettings_shellhost_target{.name=L"quicksettings",.frame=L"RootGrid",.title=L"",.process=L"shellhost.exe",
     .attach_when_shown=true,.yields_to=L"",.cards={L"ControlCenterRegion",L"MediaTransportControlsRegion"},.growth=24.0F,.clearance=8.0F,
-    .edge_right=7.0F,.edge_bottom=4.0F,.window_class=L"ControlCenterWindow",.image_dir=L"\\windows\\system32\\"};
+    .edge_right=7.0F,.edge_bottom=4.0F,.frame_slides=true,.window_class=L"ControlCenterWindow",.image_dir=L"\\windows\\system32\\"};
 // The Windows build (RtlGetVersion: the true one, whatever the process's manifest), 0 if it cannot be read.
 inline DWORD windows_build() {
     using Get=LONG(WINAPI*)(OSVERSIONINFOW*);

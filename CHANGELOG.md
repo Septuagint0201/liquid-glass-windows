@@ -6,18 +6,36 @@ will follow Semantic Versioning once distributable artifacts exist.
 
 ## [Unreleased]
 
-## [0.2.3-preview.1] - 2026-12-15
+## [0.2.4-preview.1] - 2026-12-16
 
-The taskbar's glass on 24H2, 25H2 and 26H2.
+The window preview and Quick Settings on 24H2 and later.
 
 ### Fixed
 
-- With a centred taskbar on 24H2, 25H2 and 26H2, the taskbar's glass could reach from the screen's left edge to
+- On 25H2 and 26H2 the taskbar's window preview had no glass: the newer taskbar shows it through a different window,
+  which the glass did not look for. It now has glass there too. That window cannot be kept out of screen captures,
+  so the preview's glass takes its backdrop with the preview hidden for its first few frames (about 80 ms), then
+  fades the preview in; the backdrop stays still while that preview is open. Checked on 24H2, 25H2 and 26H2 VMs.
+- On 24H2, 25H2 and 26H2, Quick Settings' glass was in the wrong place at every opening but the first after the
+  glass attached: it stood above the tiles, cut off straight before the volume row, and the footer had none. Quick
+  Settings there slides its whole card grid, and the glass was anchored from where the grid was while slid out of
+  view. It now rides the slide with the cards and rests where they do. Checked on 24H2, 25H2 and 26H2 VMs: repeated
+  openings, a display mode change while running, 125% scale and a sub-page. 23H2's Quick Settings does not slide
+  that way and is unchanged.
+
+## [0.2.3-preview.1] - 2026-12-15
+
+The taskbar's glass with a centred taskbar.
+
+### Fixed
+
+- With a centred taskbar on 23H2, 24H2, 25H2 and 26H2, the taskbar's glass could reach from the screen's left edge to
   the Start button, and could stay so until Explorer restarted. The taskbar keeps the buttons it takes out of its
   row (a closed window's, the widgets button once widgets are turned off) as children that are still visible and
   keep their size, parked about 10,000 DIPs off the screen until it uses them again, and the glass counted them as
   buttons. It now leaves out what lies off the bar. Reproduced on a 26H2 VM by turning widgets off, and checked
-  there with the fix; a 24H2 VM showed the taskbar parking buttons the same way.
+  there with the fix; a 24H2 VM and a 23H2 PC showed the taskbar parking buttons the same way. (This entry named
+  24H2, 25H2 and 26H2 when 0.2.3-preview.1 was published; 23H2 was seen after.)
 
 ## [0.2.2-preview.1] - 2026-12-14
 
