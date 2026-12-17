@@ -6,6 +6,18 @@ will follow Semantic Versioning once distributable artifacts exist.
 
 ## [Unreleased]
 
+## [0.2.5-preview.1] - 2026-12-18
+
+The DWM part on 23H2's last year of updates.
+
+### Fixed
+
+- The DWM part stayed out on 23H2 PCs with an update from November 2025 on (23H2's last servicing year, for
+  Enterprise and Education): its pins came from Winbindex's lists, which give those DWM files no version, and the
+  pin tool skipped every file without one. It now takes them by their key. The pins cover 23H2 to its last update
+  (2026-11-13): 18 more builds of the three DWM files, and four 24H2 builds of 2024 that were listed the same way;
+  every one read cleanly by the pin tool (153 builds in all). No test machine ran these builds.
+
 ## [0.2.4-preview.1] - 2026-12-16
 
 The window preview and Quick Settings on 24H2 and later.

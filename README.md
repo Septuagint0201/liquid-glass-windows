@@ -3,7 +3,7 @@
 Real-time liquid glass on Windows 11's own shell: a refractive, blurred, light-catching glass that shows what is
 really behind it, drawn on the GPU (C++23, Direct3D 11, DirectComposition, HLSL).
 
-> **Status: public source preview `0.2.4-preview.1` (2026-12-16).** It works and is in daily use on its author's PC,
+> **Status: public source preview `0.2.5-preview.1` (2026-12-18).** It works and is in daily use on its author's PC,
 > but it changes how Windows draws its shell from inside Windows' own processes. Read
 > [DISCLOSURE.md](DISCLOSURE.md) before you run it, and [Known issues](#known-issues) below.
 
@@ -26,9 +26,8 @@ nothing, so the game keeps the GPU to itself.
 
 Windows 11 x64: 23H2 (22631), 24H2 (26100), 25H2 (26200) and 26H2 (26300). Tested on 22631.6060/6199,
 26100.4349/9974, 26200.10075 and 26300.10075/10251. The DWM part carries exact pins for the DWM files it touches from
-22621.6060 to 26100.10248: every build published by 2026-12-04, and 26100.10248 (26300.10251's), taken off a test
-machine. Builds no test machine ran are included (see [DISCLOSURE.md](DISCLOSURE.md)). Windows 10 and ARM64 are not
-supported.
+22621.6060 to 26100.10248: every build published by 2026-12-11, 23H2's to its last update (2026-11-13). Builds no test
+machine ran are included (see [DISCLOSURE.md](DISCLOSURE.md)). Windows 10 and ARM64 are not supported.
 
 ## Install
 

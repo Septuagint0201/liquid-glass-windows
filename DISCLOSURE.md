@@ -1,6 +1,6 @@
 # Disclosure: what Liquid Glass runs, where, and what it touches
 
-**Version:** 0.2.4-preview.1 (public source preview). **Written:** 2026-12-04, updated 2026-12-16, for the exported source and the
+**Version:** 0.2.5-preview.1 (public source preview). **Written:** 2026-12-04, updated 2026-12-18, for the exported source and the
 builds made from it by `tools/release/build.ps1`.
 
 Liquid Glass draws glass on Windows 11's own shell: the taskbar and its menus, Start, Search, Quick Settings, the
@@ -30,7 +30,7 @@ number of functions in `dwmcore.dll`, `udwm.dll` and `wuceffects.dll` (DWM's eff
 - **Windows build.** The taskbar and shell glass run only on Windows builds 22631, 26100, 26200 and 26300
   (23H2 to 26H2) and refuse every other build.
 - **DWM: exact files only.** The adapter carries a pin for each build of the three DWM files it touches (time stamp,
-  size, checksum, SHA-256, the bytes at each hook): every build published by 2026-12-04, and 26100.10248. The
+  size, checksum, SHA-256, the bytes at each hook): every build published by 2026-12-11, 23H2's to its last update. The
   launcher checks the files on disk; the adapter checks every pinned byte in memory before it writes one. Any
   mismatch: it does nothing and unloads. After a Windows update brings files with no pin, the DWM part stays out
   until a release carries their pins; the panel compares the same files with the same pins and says so.

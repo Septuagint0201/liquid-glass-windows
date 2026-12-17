@@ -23,6 +23,9 @@ The adapter attaches only to DWM files it has a pin for. After a Windows update,
 `pins/read_all.ps1 -Reuse`, `pins/make_table.ps1`, then `pins/check-table.ps1` and `pins/check-reference.ps1`,
 and rebuild (`adapter/build.ps1`). The pin tool reads the files offline with `cdb` and Microsoft's public symbols;
 it refuses a build rather than guess, and flags any structure change for a look by hand (`pins/reviewed.txt`).
+Winbindex lists some files with only their key (time stamp and image size, sometimes not even the image size): 23H2's
+from November 2025 on. `build_list.ps1` keeps them, labelled by the OS build of the first update that shipped them, and
+`fetch_modules.ps1` finds a missing image size among the family's sizes for the same file size (2026-12-18).
 
 ## Safety rules
 
