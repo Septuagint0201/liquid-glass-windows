@@ -129,6 +129,24 @@ if($Action -eq 'status'){
     'DWM fake glass:'; & $dwmStartup -Action status | ForEach-Object { "  $_" }
     return
 }
+# One lock for launch's starts and remove's deletions (2026-12-18). A sign-in launch reads the consent, then waits for the
+# taskbar and settles (15 s) before it starts the keeper; a removal in that wait took the consent away, its stop found
+# nothing running, and the launch then started the keeper and the shell glass with no consent, until sign-out (seen on a
+# 24H2 VM whose own sign-in ran the shortcut the panel's setup had just made). Launch now checks, under this lock, that
+# the consent is still the one it read just before each start, and remove deletes it under the same lock.
+function Invoke-LgStartupLocked([scriptblock]$Body,[int]$Seconds=60,[switch]$AnywayAfter) {
+    $lock=[Threading.Mutex]::new($false,'Local\LiquidGlass.Startup'); $held=$false
+    try {
+        try { $held=$lock.WaitOne([TimeSpan]::FromSeconds($Seconds)) } catch [Threading.AbandonedMutexException] { $held=$true }
+        if(!$held){
+            if(!$AnywayAfter){ throw "another Liquid Glass start or removal held the lock for $Seconds s" }
+            Write-LgStartupLog "lock not taken in $Seconds s: going on without it"
+        }
+        & $Body
+    } finally { if($held){ $lock.ReleaseMutex() }; $lock.Dispose() }
+}
+# The consent file's text, exactly, or $null (launch compares it before each start).
+function Get-LgConsentText { if(Test-Path -LiteralPath $consentPath){ [IO.File]::ReadAllText($consentPath) } else { $null } }
 function Remove-LgStartup {
     $removed=@()
     try {
@@ -142,9 +160,11 @@ function Remove-LgStartup {
         $message="startup: partial removal: $($_.Exception.Message); shortcut and consent retained"
         try { Write-LgStartupLog $message } finally { throw $message }
     }
-    if(Test-Path -LiteralPath $shortcutPath){Remove-Item -LiteralPath $shortcutPath; $removed+='shortcut'}
-    if(Test-Path -LiteralPath $menuPath){Remove-Item -LiteralPath $menuPath; $removed+='Start menu entry'}
-    if(Test-Path -LiteralPath $consentPath){Remove-Item -LiteralPath $consentPath; $removed+='consent'}
+    $removed+=@(Invoke-LgStartupLocked -Seconds 120 -AnywayAfter {
+        if(Test-Path -LiteralPath $shortcutPath){Remove-Item -LiteralPath $shortcutPath; 'shortcut'}
+        if(Test-Path -LiteralPath $menuPath){Remove-Item -LiteralPath $menuPath; 'Start menu entry'}
+        if(Test-Path -LiteralPath $consentPath){Remove-Item -LiteralPath $consentPath; 'consent'}
+    } | Where-Object { $_ })
     Write-LgStartupLog "removed: $(if($removed){$removed -join ', '}else{'nothing'})"
     "startup: removed $(if($removed){$removed -join ' and '}else{'nothing (none present)'}). A keeper that is running now keeps running; stop it with always_on.ps1 -Action stop."
 }
@@ -245,6 +265,7 @@ if($Action -eq 'install'){
 
 # ---- launch (from the Startup shortcut)
 try {
+    $consentText=Get-LgConsentText
     $consent=Read-LgConsent
     if(!$consent){Write-LgStartupLog 'launch refused: no saved consent'; return}
     $identity=Get-LgBuildIdentity $consent.runtime_directory
@@ -277,16 +298,24 @@ try {
         catch { Write-LgStartupLog "panel not started: $($_.Exception.Message)" }
     } elseif($namesPanel){ Write-LgStartupLog "panel refused: $($consent.panel_path) changed or is missing since consent was given; run install again" }
     Start-Sleep -Seconds $SettleSeconds
-    $output=& $keeper @arguments 2>&1
-    Write-LgStartupLog "launch: $($output -join ' ')"
+    $started=Invoke-LgStartupLocked {
+        if((Get-LgConsentText) -ne $consentText){ Write-LgStartupLog 'launch stopped: the consent was removed or changed while it waited'; return $false }
+        $output=& $keeper @arguments 2>&1
+        Write-LgStartupLog "launch: $($output -join ' ')"
+        $true
+    }
+    if(!$started){ return }
     if($consent.PSObject.Properties.Name -contains 'shell_glass' -and $consent.shell_glass){
         if(!$withShell){ Write-LgStartupLog 'shell glass refused: its build changed or is missing since consent was given; run install again' }
         else {
             # The supervisor follows the keeper: wait until the keeper has written its state.
             for($i=0;$i -lt 30 -and !(Test-Path -LiteralPath (Join-Path $StateDirectory 'state.json'));++$i){ Start-Sleep -Seconds 1 }
             Start-Sleep -Seconds 3
-            $shellOutput=& $shellGlass -Action start -Directory $consent.shell_glass_directory -StateDirectory $StateDirectory -AllowShellGlass -AllowShellFlyouts:(Test-LgFlyoutConsent $consent) -AllowShellBanners:(Test-LgBannerConsent $consent) -AllowJumpLists:(Test-LgJumpListConsent $consent) 2>&1
-            Write-LgStartupLog "shell glass: $($shellOutput -join ' ')"
+            Invoke-LgStartupLocked {
+                if((Get-LgConsentText) -ne $consentText){ Write-LgStartupLog 'shell glass not started: the consent was removed or changed while launch waited'; return }
+                $shellOutput=& $shellGlass -Action start -Directory $consent.shell_glass_directory -StateDirectory $StateDirectory -AllowShellGlass -AllowShellFlyouts:(Test-LgFlyoutConsent $consent) -AllowShellBanners:(Test-LgBannerConsent $consent) -AllowJumpLists:(Test-LgJumpListConsent $consent) 2>&1
+                Write-LgStartupLog "shell glass: $($shellOutput -join ' ')"
+            }
         }
     }
 } catch { Write-LgStartupLog "launch failed: $($_.Exception.Message)" }

@@ -6,6 +6,18 @@ will follow Semantic Versioning once distributable artifacts exist.
 
 ## [Unreleased]
 
+## [0.2.6-preview.1] - 2026-12-18
+
+Removing Liquid Glass right after signing in.
+
+### Fixed
+
+- Removing Liquid Glass in the first seconds after signing in could leave the glass running until sign-out, with its
+  consent already gone: the sign-in start read the consent, waited for the taskbar to settle (15 s), then started the
+  glass without looking again, and the removal's stop had found nothing running yet. The sign-in start now checks the
+  consent again just before it starts the glass and again before the shell glass, under a lock the removal also
+  takes. Reproduced on a 26H2 VM, and checked there with the fix.
+
 ## [0.2.5-preview.1] - 2026-12-18
 
 The DWM part on 23H2's last year of updates.
