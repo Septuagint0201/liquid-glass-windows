@@ -26,10 +26,10 @@
 //   the file changes. "except exe=<name.exe>", "except class=<window class>", "except package=<family name>": such
 //   windows are left out. "take exe=..." (or class=, package=): such an app's windows get the fake glass over their
 //   whole backdrop whatever it asks for (Mica, Mica Alt, Acrylic or none), as title bars do. An except wins.
-// - Left out: our own processes (session_host.exe, lg_*.exe), windows with a display affinity (protected content),
-//   full screen, on a monitor in HDR (until checked: S7), and everything in a remote session. A window taken before
-//   and left out now (it went full screen, moved to an HDR monitor, a new except) gets its own type back at the
-//   next scan.
+// - Left out: our own processes (session_host.exe, lg_*.exe), Bongo Cat (BongoCat.exe, a see-through overlay), windows
+//   with a display affinity (protected content), full screen, on a monitor in HDR (until checked: S7), and everything
+//   in a remote session. A window taken before and left out now (it went full screen, moved to an HDR monitor, a new
+//   except, or made itself a tool or child window) gets its own type back at the next scan.
 // - The adapter blind (its blind event set: DWM made Acrylic's pass before the adapter came in, so the fake glass cannot
 //   draw, and a switched window would show Windows' own heavy Acrylic): every window given back, nothing taken, until
 //   the event is reset.
@@ -225,6 +225,8 @@ const wchar_t* left_out(HWND h, const wchar_t* cls, const std::wstring& exe) {
     if (g_blind) return L"the adapter cannot draw (DWM made Acrylic's pass before it came in)";
     if (!_wcsicmp(exe.c_str(), L"session_host.exe") || !_wcsnicmp(exe.c_str(), L"lg_", 3)) return L"our own";
     if (!wcscmp(cls, L"CabinetWClass")) return L"File Explorer (the taskbar runtime's own path)";
+    // Bongo Cat (Steam): a see-through overlay over the whole screen, never glass (2026-12-18, the owner's ask).
+    if (!_wcsicmp(exe.c_str(), L"BongoCat.exe")) return L"Bongo Cat (a see-through overlay)";
     BOOL cloaked = FALSE; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked); if (cloaked) return L"cloaked";
     DWORD affinity = 0; if (GetWindowDisplayAffinity(h, &affinity) && affinity != WDA_NONE) return L"a display affinity (protected content)";
     // Full screen: not maximized (a maximized window covers the monitor too while the taskbar hides itself) and covering
@@ -243,12 +245,15 @@ const wchar_t* left_out(HWND h, const wchar_t* cls, const std::wstring& exe) {
 // left out, or was one and is no more.
 bool title_bar_window(HWND h, const wchar_t* cls, int type, const wchar_t** why) {
     const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE), ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-    if ((style & WS_CHILD) || (ex & WS_EX_TOOLWINDOW)) return false;
+    const bool marked = GetPropW(h, k_title_prop) != nullptr;   // ours already
+    // A window taken while it had a caption that has since made itself a tool or child window is given back
+    // (2026-12-18: Bongo Cat's Unity window is made with a caption, taken, then turned into a see-through tool popup
+    // over the whole screen; this return set no reason, so it kept the fake glass behind it for good).
+    if ((style & WS_CHILD) || (ex & WS_EX_TOOLWINDOW)) { if (marked) *why = L"a tool or child window now"; return false; }
     const std::wstring exe = exe_of(h);
     // A take is for an app's framed windows (caption or sizing border), not its popups.
     const bool take = !g_rules.empty() && ((style & WS_CAPTION) == WS_CAPTION || (style & WS_THICKFRAME)) && rule_matches(true, h, cls, exe);
     bool title_bar = false;
-    const bool marked = GetPropW(h, k_title_prop) != nullptr;   // ours already
     if (g_title_bars && (style & WS_CAPTION) == WS_CAPTION) {
         if (type == 0) title_bar = true;                   // DWMSBT_AUTO: the title bar is DWM's, with no backdrop asked for
         else title_bar = type == 2 && !wcscmp(cls, L"TaskManagerWindow");   // Task Manager's Mica, under its own title row

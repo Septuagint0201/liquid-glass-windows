@@ -6,6 +6,18 @@ will follow Semantic Versioning once distributable artifacts exist.
 
 ## [Unreleased]
 
+## [0.2.7-preview.1] - 2026-12-18
+
+The DWM glass behind windows that turn into tool windows, and Bongo Cat.
+
+### Fixed
+
+- A window the DWM part's title-bar glass had taken kept the glass after it turned itself into a tool or child window.
+  Bongo Cat (Steam) opens with a title bar, then becomes a see-through overlay over the whole screen, and the glass
+  stayed behind it. Such a window now gets its own backdrop back at the next scan (about a second), and Bongo Cat
+  (`BongoCat.exe`) is left out from the start. Checked on a 26H2 VM with a window that turns into a tool popup the way
+  Bongo Cat's does, and with a window of a process named `BongoCat.exe`.
+
 ## [0.2.6-preview.1] - 2026-12-18
 
 Removing Liquid Glass right after signing in.

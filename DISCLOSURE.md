@@ -1,6 +1,6 @@
 # Disclosure: what Liquid Glass runs, where, and what it touches
 
-**Version:** 0.2.6-preview.1 (public source preview). **Written:** 2026-12-04, updated 2026-12-18, for the exported source and the
+**Version:** 0.2.7-preview.1 (public source preview). **Written:** 2026-12-04, updated 2026-12-18, for the exported source and the
 builds made from it by `tools/release/build.ps1`.
 
 Liquid Glass draws glass on Windows 11's own shell: the taskbar and its menus, Start, Search, Quick Settings, the
