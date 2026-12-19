@@ -21,7 +21,8 @@ try {
     # The allowlist: folders and files of the commit that ship. Folders take everything under them except the
     # excluded parts below.
     $include = @(
-        'LICENSE', 'README.md', 'SECURITY.md', 'DISCLOSURE.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'VERSION',
+        'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'README.md', 'SECURITY.md', 'DISCLOSURE.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'VERSION',
+        'release-signing/',
         '.gitignore', '.gitattributes', '.editorconfig', 'CMakeLists.txt', 'CMakePresets.json',
         'cmake/', 'include/', 'src/', 'shaders/', 'tests/', 'tools/',
         'mods/README.md',

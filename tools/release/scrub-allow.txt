@@ -1,0 +1,3 @@
+# Scrub findings that are fine (tools/release/scrub.ps1): "path:line reason", the path relative to the folder scrubbed
+# (the release package or the public export). Each must be checked again when its file changes.
+THIRD-PARTY-NOTICES.txt:358 a contributor's copyright line in the MinGW-w64 runtime's licence text, which must ship verbatim (2026-12-20)

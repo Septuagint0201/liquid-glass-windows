@@ -2,9 +2,36 @@
 
 All notable changes will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
-will follow Semantic Versioning once distributable artifacts exist.
+follow Semantic Versioning.
 
 ## [Unreleased]
+
+## [0.3.0] - 2026-12-20
+
+The first release after the 0.2 source previews.
+
+### Added
+
+- `THIRD-PARTY-NOTICES.txt`, in the repository and the zip. The binaries are linked statically against the compiler's
+  runtime libraries (LLVM's libc++, libc++abi, libunwind and compiler-rt builtins, and the MinGW-w64 runtime), and
+  four of them contain C++/WinRT's headers. The MinGW-w64 runtime's licence asks for its notices to ship with such
+  binaries; the 0.2 previews shipped without them.
+- An SBOM beside the zip (`liquid-glass-<version>.spdx.json`, SPDX 2.3). It lists every file in the zip with its
+  hashes and licence, and the third-party parts each binary links.
+- `SHA256SUMS` beside the zip, covering the zip and the SBOM, signed with the release key (`SHA256SUMS.sig`, an SSH
+  signature; the public key is `release-signing/allowed_signers`). README.md, "Checking a download", shows how to
+  verify it. It replaces the single `.sha256` file.
+- Reproducible binaries: the same source and toolchain give the same bytes. The link time no longer goes into the
+  binaries, and the panel's manifest is embedded with the same line endings whatever the checkout. `manifest.json`
+  records the toolchain, and `tools/release/verify-build.ps1` rebuilds a release from its tag and compares.
+
+### Fixed
+
+- The sign-in shortcut ran the exact copy of PowerShell 7 that ran the install. An install from a copy that later
+  moves or goes away (another app's bundled `pwsh.exe`, or a folder named for one PowerShell release) stopped the
+  glass from starting at sign-in. The shortcut now runs Windows PowerShell, which finds PowerShell 7 at each sign-in:
+  the first `pwsh.exe` on PATH, else `%ProgramFiles%\PowerShell\7`, else the copy that ran the install if it is still
+  there. Run the install again (or turn "Start at sign-in" off and on in the panel) to remake an existing shortcut.
 
 ## [0.2.7-preview.1] - 2026-12-18
 
@@ -50,8 +77,9 @@ The window preview and Quick Settings on 24H2 and later.
 
 - On 25H2 and 26H2 the taskbar's window preview had no glass: the newer taskbar shows it through a different window,
   which the glass did not look for. It now has glass there too. That window cannot be kept out of screen captures,
-  so the preview's glass takes its backdrop with the preview hidden for its first few frames (about 80 ms), then
-  fades the preview in; the backdrop stays still while that preview is open. Checked on 24H2, 25H2 and 26H2 VMs.
+  so the preview stays hidden while the glass captures its backdrop for at least four frames and 80 ms. On the
+  25H2 and 26H2 test VMs this took five frames, 156–187 ms from surface startup. The preview then fades in
+  over the still backdrop. The existing path also passed on 24H2.
 - On 24H2, 25H2 and 26H2, Quick Settings' glass was in the wrong place at every opening but the first after the
   glass attached: it stood above the tiles, cut off straight before the volume row, and the footer had none. Quick
   Settings there slides its whole card grid, and the glass was anchored from where the grid was while slid out of

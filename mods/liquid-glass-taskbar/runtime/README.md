@@ -172,8 +172,11 @@ those preferences. Unknown fields/versions and malformed files are rejected.
 enabled state. The one exception is `startup.ps1 -Action install` (always-on
 stage 2), run manually. It saves the three consents tied to one
 build's file hashes and places one Startup-folder shortcut; `-Action remove`
-deletes both. Files default to `%LOCALAPPDATA%/LiquidGlassTaskbar/`; tests use their
-own directories. This is a development CLI, not the future installed Mod UI.
+deletes both. The shortcut runs Windows PowerShell, which finds PowerShell 7 at
+each sign-in and hands it the launch: the first `pwsh.exe` on PATH, else
+`%ProgramFiles%\PowerShell\7`, else the copy that ran the install if it is still there.
+Files default to `%LOCALAPPDATA%/LiquidGlassTaskbar/`; tests use their own directories.
+This is a development CLI, not the future installed Mod UI.
 
 `-Action start -RuntimeDirectory $build` requires the same three explicit runtime
 consent/ownership switches as `run.ps1`. Keep that console open. From another

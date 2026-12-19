@@ -16,8 +16,10 @@ New-Item -ItemType Directory -Force $output | Out-Null
 $pinDefine=@(); if($PinTest){ $pinDefine=@('-DLG_PIN_TEST=1'); Set-Content (Join-Path $output 'pin-test.txt') 'udwm.dll taken as having no pin: a test build, never to be shipped' }
 
 # A Win32 .res file: the empty first entry, then RT_MANIFEST (24), ID 1 (the process's manifest), en-US.
+# The manifest goes in with LF line endings whatever the checkout gave it (2026-12-20): a git archive wrote CRLF where
+# this PC's working tree had LF, so two builds of one commit embedded different bytes.
 function Write-ManifestRes([string]$manifest,[string]$path) {
-    $data=[IO.File]::ReadAllBytes($manifest)
+    $data=[Text.Encoding]::UTF8.GetBytes(([IO.File]::ReadAllText($manifest,[Text.UTF8Encoding]::new($false)) -replace "`r`n","`n"))
     $stream=[IO.MemoryStream]::new(); $w=[IO.BinaryWriter]::new($stream)
     function Entry([uint32]$size,[uint16]$type,[uint16]$name,[uint16]$flags,[uint16]$language) {
         $w.Write([uint32]$size); $w.Write([uint32]0x20)
@@ -32,7 +34,7 @@ function Write-ManifestRes([string]$manifest,[string]$path) {
 $res=Join-Path ([IO.Path]::GetTempPath()) ('lg-panel-'+[guid]::NewGuid().ToString('N')+'.res')
 Write-ManifestRes (Join-Path $PSScriptRoot 'panel/app.manifest') $res
 try {
-    $common=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-static','-DNOMINMAX','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)
+    $common=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-static','-DNOMINMAX','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)+(Get-LiquidGlassReproducibleLinkFlags)
     # The DWM adapter's folder for its pin table (2026-12-13): the panel says when Windows' DWM files have no pin.
     $includes=@(('-I'+(Join-Path $root 'include')),('-I'+(Join-Path $root 'mods/liquid-glass-taskbar/include')),('-I'+(Join-Path $root 'mods/liquid-glass-taskbar/runtime')),('-I'+(Join-Path $root 'mods/liquid-glass-dwm/adapter')))
     & $Compiler @common @pinDefine @includes -municode -mwindows (Join-Path $PSScriptRoot 'panel/panel.cpp') $res -o (Join-Path $output 'lg_panel.exe') -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lshell32 -ladvapi32 -ldwmapi -lpsapi -lbcrypt -lversion

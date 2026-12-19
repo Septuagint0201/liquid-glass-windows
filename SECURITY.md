@@ -31,4 +31,4 @@ itself.
 
 ## Supported versions
 
-Only the newest preview build is supported.
+Only the newest release is supported.

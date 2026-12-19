@@ -14,7 +14,7 @@ $RuntimeBuild=(Resolve-Path $RuntimeBuild).Path
 if(!(Test-Path (Join-Path $RuntimeBuild 'optical_glass_ps.hpp'))){throw 'RuntimeBuild must hold optical_glass_ps.hpp'}
 $output=Join-Path $root ('out/verify/shell-glass/'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Force $output | Out-Null
-$common=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-static','-DNOMINMAX')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)
+$common=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-static','-DNOMINMAX')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)+(Get-LiquidGlassReproducibleLinkFlags)
 # A VM test build that skips the Windows build and module pins (2026-12-03, lg_runtime::admission_probe).
 if($AdmissionProbe){$common+='-DLG_ADMISSION_PROBE'}
 & $Compiler @common -shared (Join-Path $PSScriptRoot 'shell_glass_tap.cpp') (Join-Path $root 'mods/liquid-glass-taskbar/runtime/exports.def') -o (Join-Path $output 'shell_glass_tap.dll') -lkernel32 -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ldwmapi

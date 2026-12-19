@@ -23,7 +23,7 @@ if($LASTEXITCODE){ throw 'glass shader build failed' }
 if($LASTEXITCODE){ throw 'fake glass shader build failed' }
 & $fxc /nologo /Ges /WX /O3 /T ps_4_0 /E main /Vn lg_clear_ps /Fh (Join-Path $out 'clear_ps.hpp') (Join-Path $PSScriptRoot 'clear_ps.hlsl') | Out-Null
 if($LASTEXITCODE){ throw 'clear shader build failed' }
-$flags=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-static','-DNOMINMAX','-DUNICODE','-D_UNICODE')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)
+$flags=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-static','-DNOMINMAX','-DUNICODE','-D_UNICODE')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)+(Get-LiquidGlassReproducibleLinkFlags)
 & $Compiler @flags @pinDefine "-DLG_FRAME_SLOT_INDEX=$FrameSlot" ('-I'+$out) -shared (Join-Path $PSScriptRoot 'adapter.cpp') -o (Join-Path $out 'lg_dwm_adapter.dll') -ladvapi32 -ldwmapi
 if($LASTEXITCODE){ throw 'adapter build failed' }
 & $Compiler @flags @pinDefine -municode (Join-Path $PSScriptRoot 'launcher.cpp') -o (Join-Path $out 'lg_dwm_launcher.exe') -ladvapi32 -lbcrypt

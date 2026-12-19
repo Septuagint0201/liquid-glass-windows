@@ -110,7 +110,7 @@ foreach($optical in 'optical_bake_ps','optical_glass_ps'){
 # Quiet drawing (2026-12-06): the compute shader that tells a new backdrop picture from the one last drawn.
 & $fxc /nologo /Ges /WX /O3 /T cs_5_0 /E main /Vn content_check_cs /Fh (Join-Path $output 'content_check_cs.hpp') (Join-Path $PSScriptRoot 'content_check_cs.hlsl')
 if($LASTEXITCODE -ne 0){throw 'Content check shader failed'}
-$common=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-static')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)
+$common=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-static')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)+(Get-LiquidGlassReproducibleLinkFlags)
 if($DrawingAblation){$common+='-DLG_RUNTIME_DRAWING_ABLATION'}
 if($FreezeDrawing){$common+='-DLG_RUNTIME_FREEZE_DRAWING'}
 if($StaticSourceAblation){$common+='-DLG_RUNTIME_STATIC_SOURCE_ABLATION'}

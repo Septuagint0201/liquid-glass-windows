@@ -41,6 +41,41 @@ function Get-LiquidGlassPathMapFlags {
     @($maps.Keys | ForEach-Object { "-ffile-prefix-map=$_=$($maps[$_])" })
 }
 
+# Reproducible binaries (2026-12-20): lld's /Brepro writes a hash of the output where the link time went (the PE
+# timestamp and the build id), so the same commit built with the same compiler gives the same bytes. Before, two builds
+# of one commit differed only in those bytes (and the panel in its manifest's line endings, see the panel's build.ps1).
+function Get-LiquidGlassReproducibleLinkFlags { @('-Wl,-Xlink=-Brepro') }
+
+# What a release is built with (2026-12-20), for its manifest, its SBOM and its third-party notices: the compiler's
+# version, and the versions and licence files of the runtimes the binaries link statically. The compiler is an
+# llvm-mingw bundle (Windhawk's, by default); its folder holds the LLVM licence, the MinGW-w64 runtime's notices and
+# the C++/WinRT headers.
+function Get-LiquidGlassToolchainInfo {
+    param([Parameter(Mandatory)][string]$Compiler)
+    $root = [IO.Path]::GetFullPath((Split-Path -Parent (Split-Path -Parent $Compiler)))
+    $line = (& $Compiler --version 2>&1 | Select-Object -First 1) -join ''
+    $clang = if ($line -match 'clang version (\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
+    $mingw = $null; $mac = Join-Path $root 'include\_mingw_mac.h'
+    if (Test-Path -LiteralPath $mac) {
+        $t = Get-Content -LiteralPath $mac -Raw
+        if ($t -match '__MINGW64_VERSION_MAJOR (\d+)' ) { $mingw = $Matches[1] }
+        if ($mingw -and $t -match '__MINGW64_VERSION_MINOR (\d+)') { $mingw += ".$($Matches[1])" }
+        if ($mingw -and $t -match '__MINGW64_VERSION_BUGFIX (\d+)') { $mingw += ".$($Matches[1])" }
+    }
+    $winrt = $null; $base = Join-Path $root 'include\winrt\base.h'
+    if ((Test-Path -LiteralPath $base) -and ((Get-Content -LiteralPath $base -TotalCount 5) -join "`n") -match 'CPPWINRT_VERSION "([^"]+)"') { $winrt = $Matches[1] }
+    $windhawk = Join-Path (Split-Path -Parent $root) 'windhawk.exe'
+    # The shaders are compiled by the Windows SDK's fxc.exe and embedded: its SDK version is part of the toolchain.
+    $fxc = try { if ((Resolve-LiquidGlassFxc) -match '[\\/]bin[\\/](\d+\.\d+\.\d+\.\d+)[\\/]') { $Matches[1] } else { 'unknown' } } catch { $null }
+    [ordered]@{
+        compiler = $line; clang = $clang; mingw_w64 = $mingw; cppwinrt = $winrt; fxc_sdk = $fxc
+        windhawk = if (Test-Path -LiteralPath $windhawk) { (Get-Item -LiteralPath $windhawk).VersionInfo.ProductVersion } else { $null }
+        target = 'x86_64-w64-windows-gnu'; link = 'static, /Brepro'
+        llvm_license = Join-Path $root 'LICENSE.TXT'
+        mingw_notices = Join-Path $root 'x86_64-w64-mingw32\share\mingw32\COPYING.MinGW-w64-runtime.txt'
+    }
+}
+
 function Resolve-LiquidGlassFxc {
     $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
     $fxc = Get-ChildItem -LiteralPath $sdkBin -Recurse -File -Filter fxc.exe -ErrorAction SilentlyContinue |

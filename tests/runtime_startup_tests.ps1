@@ -19,6 +19,8 @@ function Test-LgStartupRemoval {
     function Test-Path([string]$LiteralPath) { $LiteralPath -in $shortcutPath,$consentPath,$menuPath }
     function Remove-Item([string]$LiteralPath) { $sim.events.Add("delete $LiteralPath") }
     function Write-LgStartupLog([string]$text) { $sim.events.Add($text) }
+    # The lock (2026-12-18) is a named mutex shared with a real sign-in launch: stand in for it here.
+    function Invoke-LgStartupLocked([scriptblock]$Body,[int]$Seconds=60,[switch]$AnywayAfter) { & $Body }
     $message=$null
     try { Remove-LgStartup | Out-Null } catch { $message=$_.Exception.Message }
     Check ($message -like '*partial removal*exit 1*retained*') 'failed DWM removal reports partial removal'
@@ -78,12 +80,33 @@ try {
     $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
     Check ($shortcut.Arguments -like "*-File `"$script`" -Action launch*" -or $shortcut.Arguments -like "*startup.ps1`" -Action launch*") 'shortcut runs launch'
     Check ($shortcut.Arguments -like '*-WindowStyle Hidden*') 'shortcut runs hidden'
+    # 2026-12-19: the shortcut runs Windows PowerShell at its fixed path, never the PowerShell 7 that ran the install.
+    $windowsPowerShell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    Check ($shortcut.TargetPath -eq $windowsPowerShell) 'shortcut runs Windows PowerShell, not the installing PowerShell 7'
+    Check ($shortcut.Arguments -like '*-ExecutionPolicy Bypass*') 'shortcut runs the script under Windows PowerShell''s policy'
+    $installingPwsh=(Get-Process -Id $PID).Path
+    Check ($shortcut.Arguments -like "*-FallbackPwsh `"$installingPwsh`"*") 'shortcut names the installing PowerShell 7 only as the fallback'
     $saved=Get-Content -Raw -LiteralPath (Join-Path $state 'consent.json') | ConvertFrom-Json
     Check ($saved.exclusive_diagnostics_owner -and $saved.whole_taskbar_capture_exclusion -and $saved.native_background_replacement) 'all three consents saved'
     Check ($saved.dll_sha256 -eq (Get-FileHash (Join-Path $build 'taskbar_runtime.dll')).Hash) 'consent is tied to the build'
     Check ((& $script -Action status @common)[1] -like '*build matches*') 'status after install'
     $dry=& $script -Action launch @common -DryRun
     Check ("$dry" -like 'would start: always_on.ps1*-Action start*-AllowNativeBackgroundReplacement True*-ExclusiveDiagnosticsOwner True*-FramesPerSecond 60*') 'launch would start the keeper with the saved consent'
+    # Windows PowerShell hands the launch to PowerShell 7 and refuses every other action.
+    $viaWindows=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$script,'-StartupDirectory',$startup,'-StateDirectory',$state,'-ProgramsDirectory',$programs)
+    $dry=@(& $windowsPowerShell @viaWindows -Action launch -DryRun 2>&1)
+    Check ($LASTEXITCODE -eq 0 -and "$dry" -like 'would start: always_on.ps1*-Action start*-FramesPerSecond 60*') 'Windows PowerShell hands the launch to PowerShell 7'
+    $refused=@(& $windowsPowerShell @viaWindows -Action status 2>&1)
+    Check ($LASTEXITCODE -ne 0 -and "$refused" -like '*needs PowerShell 7*') 'Windows PowerShell refuses every action but launch'
+    $savedPath=$env:Path; $savedProgramFiles=$env:ProgramFiles
+    try {
+        $env:Path=Join-Path $env:SystemRoot 'System32'; $env:ProgramFiles=Join-Path $root 'no-program-files'
+        $fallback=@(& $windowsPowerShell @viaWindows -Action launch -DryRun -FallbackPwsh $installingPwsh 2>&1); $fallbackCode=$LASTEXITCODE
+        & $windowsPowerShell @viaWindows -Action launch -DryRun -FallbackPwsh (Join-Path $root 'gone\pwsh.exe') 2>&1 | Out-Null
+        $code=$LASTEXITCODE
+    } finally { $env:Path=$savedPath; $env:ProgramFiles=$savedProgramFiles }
+    Check ($fallbackCode -eq 0 -and "$fallback" -like 'would start: always_on.ps1*') 'with no PowerShell 7 on PATH the installing copy is the fallback'
+    Check ($code -eq 1 -and (Get-Content -LiteralPath (Join-Path $state 'startup-log.txt') -Raw) -match 'launch refused: PowerShell 7 \(pwsh\.exe\) is not on PATH, at .* or at the install''s .*gone\\pwsh\.exe') 'without any PowerShell 7 the launch is refused and logged'
 
     # Start at sign-in off and on again (0.2.1, the tray panel's P4): the consent is kept.
     $given=$saved.given_utc

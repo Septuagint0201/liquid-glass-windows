@@ -41,7 +41,9 @@ param(
     # with highest privileges (mods/liquid-glass-dwm/adapter/dwm_startup.ps1; installing it asks for
     # administrator rights once). Its switch: style.ps1 surfaces dwm=on|off.
     [string]$DwmDirectory,
-    [switch]$AllowDwmFakeGlass
+    [switch]$AllowDwmFakeGlass,
+    # launch in Windows PowerShell only (2026-12-19): the PowerShell 7 that ran the install, tried last at sign-in.
+    [string]$FallbackPwsh
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -53,6 +55,31 @@ $logPath=Join-Path $StateDirectory 'startup-log.txt'
 $keeper=Join-Path $PSScriptRoot 'always_on.ps1'
 $shellGlass=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../liquid-glass-start-menu/runtime/shell_glass.ps1'))
 $dwmStartup=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../liquid-glass-dwm/adapter/dwm_startup.ps1'))
+# The sign-in shortcut runs Windows PowerShell, which is always at the same path, and this block finds PowerShell 7 at
+# each sign-in (2026-12-19). The shortcut used to name the PowerShell 7 that ran the install, so an install run from a
+# private copy (another app's bundled pwsh.exe) or from a folder named for one release tied every later sign-in to that
+# copy. Everything below this block needs PowerShell 7, so Windows PowerShell only hands the launch over: to the first
+# pwsh.exe on PATH, else the standard install's, else the one that ran the install (-FallbackPwsh, for a copy that is
+# on no PATH), if it is still there.
+$windowsPowerShell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+if($PSVersionTable.PSEdition -ne 'Core'){
+    if($Action -ne 'launch'){ throw 'startup.ps1 needs PowerShell 7 (pwsh.exe); only the sign-in launch starts in Windows PowerShell' }
+    $standard=Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
+    $pwsh=@(Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object Source)
+    foreach($candidate in @($standard,$FallbackPwsh)){ if(!$pwsh -and $candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)){ $pwsh=@($candidate) } }
+    if(!$pwsh){
+        [IO.Directory]::CreateDirectory($StateDirectory) | Out-Null
+        [IO.File]::AppendAllText($logPath,"$([DateTime]::UtcNow.ToString('o')) launch refused: PowerShell 7 (pwsh.exe) is not on PATH, at $standard or at the install's $(if($FallbackPwsh){$FallbackPwsh}else{'(none named)'})$([Environment]::NewLine)",(New-Object Text.UTF8Encoding $false))
+        exit 1
+    }
+    # A quoted path that ends in \ would end its own quoting on the way to pwsh.
+    $state=if($StateDirectory.Length -gt 3){ $StateDirectory.TrimEnd('\') } else { $StateDirectory }
+    $forward=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-Action','launch','-StateDirectory',$state)
+    foreach($name in 'TaskbarWaitSeconds','SettleSeconds'){ if($PSBoundParameters.ContainsKey($name)){ $forward+=@("-$name",$PSBoundParameters[$name]) } }
+    if($DryRun){ $forward+='-DryRun' }
+    & $pwsh[0] @forward
+    exit $LASTEXITCODE
+}
 # The DWM part's install and remove need administrator rights: run elevated (a UAC prompt) and wait.
 function Invoke-LgDwmElevated([string[]]$arguments) {
     $all=@('-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$dwmStartup`"")+$arguments
@@ -112,7 +139,13 @@ function Read-LgConsent {
 if($Action -eq 'status'){
     $consent=$null; $problem=''
     try{$consent=Read-LgConsent}catch{$problem=$_.Exception.Message}
-    "startup shortcut: $(if(Test-Path -LiteralPath $shortcutPath){'present'}else{'absent'}) ($shortcutPath)"
+    $runs=''
+    if(Test-Path -LiteralPath $shortcutPath){
+        $target=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath).TargetPath
+        if(!(Test-Path -LiteralPath $target -PathType Leaf)){ $runs="; it runs $target, which is missing: sign-in start will not run until startup.ps1 -Action enable makes it again" }
+        elseif($target -ne $windowsPowerShell){ $runs="; made by an earlier version, it runs $target (startup.ps1 -Action enable makes it again)" }
+    }
+    "startup shortcut: $(if(Test-Path -LiteralPath $shortcutPath){'present'}else{'absent'}) ($shortcutPath)$runs"
     if($problem){"consent: invalid ($problem)"}
     elseif(!$consent){'consent: none saved'}
     else{
@@ -176,8 +209,9 @@ if($Action -eq 'remove'){
 function New-LgStartupShortcut {
     $shell=New-Object -ComObject WScript.Shell
     $link=$shell.CreateShortcut($shortcutPath)
-    $link.TargetPath=(Get-Process -Id $PID).Path
-    $link.Arguments="-NoProfile -WindowStyle Hidden -File `"$PSCommandPath`" -Action launch -StateDirectory `"$StateDirectory`""
+    # Windows PowerShell, with the PowerShell 7 running now only as the last fallback (see the block at the top).
+    $link.TargetPath=$windowsPowerShell
+    $link.Arguments="-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -Action launch -StateDirectory `"$StateDirectory`" -FallbackPwsh `"$((Get-Process -Id $PID).Path)`""
     $link.WorkingDirectory=$PSScriptRoot; $link.WindowStyle=7; $link.Description='Liquid Glass Taskbar: start the always-on keeper at sign-in'
     $link.Save()
 }
@@ -285,6 +319,7 @@ try {
         elseif($consent.PSObject.Properties.Name -contains 'shell_glass' -and $consent.shell_glass){'shell glass: refused, its build changed since consent was given'}
         return
     }
+    Write-LgStartupLog "launch: PowerShell $($PSVersionTable.PSVersion) at $((Get-Process -Id $PID).Path)"
     # Sign-in: wait for the taskbar, then let it settle before the admission audit runs.
     $deadline=[DateTime]::UtcNow.AddSeconds($TaskbarWaitSeconds)
     Add-Type -Namespace LgStartup -Name Native -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c,string n);'

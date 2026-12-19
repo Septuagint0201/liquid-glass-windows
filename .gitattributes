@@ -19,3 +19,6 @@
 *.exe binary
 *.pdb binary
 *.zip binary
+
+# ssh-keygen reads it on any system (2026-12-20)
+release-signing/allowed_signers text eol=lf

@@ -7,10 +7,12 @@ changes unless -AllowDirty, which marks the result as not releasable), it:
   2. runs the DWM pin-table checks when their inputs exist on this PC (out/pins/table.json, the reference module
      copies), and says so when they are skipped;
   3. lays out the package in the folder layout the scripts expect (mods\... for the scripts, out\... for the builds),
-     with LICENSE, README.md, DISCLOSURE.md, SECURITY.md, lg_panel.exe at the top and an INSTALL.md naming the exact build folders;
+     with LICENSE, THIRD-PARTY-NOTICES.txt (checked against the compiler: notices.ps1), README.md, DISCLOSURE.md,
+     SECURITY.md, lg_panel.exe at the top and an INSTALL.md naming the exact build folders;
   4. writes manifest.json (version, commit, toolchain, SHA-256 and size of every file) and zips the package as
-     out\release\<version>\liquid-glass-<version>.zip, with its SHA-256 beside it.
-Nothing is installed, started or published.
+     out\release\<version>\liquid-glass-<version>.zip, with the SPDX SBOM (sbom.ps1) and SHA256SUMS for both beside it.
+     The owner signs SHA256SUMS afterwards (sign.ps1).
+Nothing is installed, started, signed or published.
 #>
 [CmdletBinding()]
 param([string]$Version, [string]$Compiler, [switch]$AllowDirty, [switch]$Force)
@@ -60,13 +62,18 @@ try {
         if ($LASTEXITCODE) { throw "check-reference failed: $r" }; $checks.check_reference = "$r"; "  $r"
     } else { $checks.check_table = 'skipped: no out\pins\table.json on this PC'; "  $($checks.check_table)" }
 
+    '=== third-party notices'
+    # The binaries link the compiler's runtimes statically: their notices ship with them (tools/release/notices.ps1).
+    $r = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'notices.ps1') -Check @compilerArgs 2>&1 | Select-Object -Last 1
+    if ($LASTEXITCODE) { throw "$r" }; "  $r"
+
     '=== package'
     New-Item -ItemType Directory -Force -Path $pkg | Out-Null
     function Put([string]$from, [string]$to) {
         $dest = Join-Path $pkg $to; New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
         Copy-Item -LiteralPath $from -Destination $dest
     }
-    foreach ($f in 'LICENSE', 'README.md', 'DISCLOSURE.md', 'SECURITY.md') { Put (Join-Path $repo $f) $f }
+    foreach ($f in 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'README.md', 'DISCLOSURE.md', 'SECURITY.md') { Put (Join-Path $repo $f) $f }
     # Scripts, at their repository paths (they find each other and their data relative to themselves).
     foreach ($dir in 'mods\liquid-glass-taskbar\runtime', 'mods\liquid-glass-start-menu\runtime', 'mods\liquid-glass-dwm\adapter') {
         # Not the build scripts (the package holds built files), nor the DWM adapter's development drivers
@@ -103,7 +110,8 @@ Windows 11 x64, builds 22631 (23H2), 26100 (24H2), 26200 (25H2) or 26300 (26H2).
 
 ## With the panel
 
-1. Check the zip: ``(Get-FileHash liquid-glass-$Version.zip).Hash`` must match the ``.sha256`` file beside it.
+1. Check the zip: ``(Get-FileHash liquid-glass-$Version.zip).Hash`` must match its line in ``SHA256SUMS``, which is
+   signed (``SHA256SUMS.sig``; README.md, "Checking a download", says how to verify the signature).
 2. Unblock the zip (its Properties, Unblock; or ``Unblock-File liquid-glass-$Version.zip``), then extract it to a
    folder of your own, for example ``%LOCALAPPDATA%\Programs\LiquidGlass``.
 3. Run ``lg_panel.exe`` in that folder. Its Set up page shows each consent in DISCLOSURE.md's words; tick the ones
@@ -141,17 +149,21 @@ Windows 11 x64, builds 22631 (23H2), 26100 (24H2), 26200 (25H2) or 26300 (26H2).
    (the shell glass stops with it), and Quit in the panel's menu closes the panel. Sign out and back in before you
    delete the folder, as above.
 
-This is a preview. Known issues and limits: [README.md](README.md).
+Known issues and limits: [README.md](README.md). Third-party notices for the binaries: THIRD-PARTY-NOTICES.txt.
 "@
     Set-Content -LiteralPath (Join-Path $pkg 'INSTALL.md') -Value $install -Encoding utf8
 
-    $clang = if ($Compiler) { $Compiler } else { try { . (Join-Path $repo 'tools\toolchain.ps1'); Resolve-LiquidGlassClang '' } catch { 'resolved by the build scripts' } }
-    $clangVersion = try { (& $clang --version 2>&1 | Select-Object -First 1) -join '' } catch { 'unknown' }
+    . (Join-Path $repo 'tools\toolchain.ps1')
+    $clang = Resolve-LiquidGlassClang $Compiler
+    $tool = Get-LiquidGlassToolchainInfo -Compiler $clang
     $files = foreach ($f in Get-ChildItem -LiteralPath $pkg -Recurse -File | Sort-Object FullName) {
         [ordered]@{ path = [IO.Path]::GetRelativePath($pkg, $f.FullName).Replace('\', '/'); size = $f.Length; sha256 = (Get-FileHash -LiteralPath $f.FullName).Hash } }
+    # The toolchain (2026-12-20): with the same compiler bundle, the build scripts give the same binaries from this
+    # commit (tools/release/verify-build.ps1 compares them with this manifest).
     $manifest = [ordered]@{
         name = 'Liquid Glass'; version = $Version; commit = $sha; releasable = -not $dirty
-        built_utc = [DateTime]::UtcNow.ToString('o'); compiler = $clangVersion
+        built_utc = [DateTime]::UtcNow.ToString('o'); compiler = $tool.compiler
+        toolchain = [ordered]@{ clang = $tool.clang; windhawk = $tool.windhawk; mingw_w64 = $tool.mingw_w64; cppwinrt = $tool.cppwinrt; fxc_sdk = $tool.fxc_sdk; target = $tool.target; link = $tool.link }
         builds = [ordered]@{ taskbar = $builds.taskbar.to; shell = $builds.shell.to; dwm = $builds.dwm.to; panel = 'lg_panel.exe' }
         checks = $checks; files = @($files) }
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pkg 'manifest.json') -Encoding utf8
@@ -167,7 +179,25 @@ This is a preview. Known issues and limits: [README.md](README.md).
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip }
     Compress-Archive -Path (Join-Path $pkg '*') -DestinationPath $zip
     $hash = (Get-FileHash -LiteralPath $zip).Hash
-    Set-Content -LiteralPath "${zip}.sha256" -Value "$hash  $name.zip" -Encoding ascii
+
+    # Beside the zip (2026-12-20): the SBOM, and SHA256SUMS for both, which the owner signs (tools/release/sign.ps1).
+    # A rebuild takes the old signature and the old single .sha256 away: they no longer match.
+    foreach ($old in "${zip}.sha256", (Join-Path $root 'SHA256SUMS.sig')) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old } }
+    $sbom = Join-Path $root "$name.spdx.json"
+    & (Join-Path $PSScriptRoot 'sbom.ps1') -Package $pkg -Zip $zip -Version $Version -Commit $sha -Out $sbom -Compiler $clang
+    $scrubSbom = Join-Path ([IO.Path]::GetTempPath()) "lg-sbom-scrub-$PID"
+    try {
+        # The MinGW-w64 licence text in it is the one THIRD-PARTY-NOTICES.txt holds, scrubbed there (scrub-allow.txt).
+        New-Item -ItemType Directory -Force -Path $scrubSbom | Out-Null
+        $j = Get-Content -LiteralPath $sbom -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($x in $j.hasExtractedLicensingInfos) { $x.extractedText = '(as in THIRD-PARTY-NOTICES.txt)' }
+        $j | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $scrubSbom (Split-Path -Leaf $sbom)) -Encoding utf8
+        $findings = Find-LgScrubFindings -Root $scrubSbom
+        if ($findings.Count) { $findings | Select-Object -First 40; throw "the SBOM holds $($findings.Count) private strings (above)" }
+    } finally { Remove-Item -LiteralPath $scrubSbom -Recurse -Force -ErrorAction SilentlyContinue }
+    '  SBOM scrub: PASS'
+    $sums = foreach ($f in $zip, $sbom) { '{0}  {1}' -f (Get-FileHash -LiteralPath $f).Hash.ToLowerInvariant(), (Split-Path -Leaf $f) }
+    [IO.File]::WriteAllText((Join-Path $root 'SHA256SUMS'), (($sums -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
     "=== $zip"
     "  {0:N1} MB, SHA-256 {1}, commit {2}{3}" -f ((Get-Item -LiteralPath $zip).Length / 1MB), $hash, $sha.Substring(0, 10), $(if ($dirty) { ' (NOT RELEASABLE: built from a tree with changes)' })
 } finally { Pop-Location }

@@ -43,7 +43,30 @@ The tray panel writes `lg_panel.exe` to `out/verify/panel/<stamp>`; build it fro
 the same commit as the taskbar runtime, whose control channel it reads.
 
 `tools/release/build.ps1` runs all four from a clean commit and makes the
-release zip, with `lg_panel.exe` at its top.
+release zip, with `lg_panel.exe` at its top. Beside the zip it writes the SPDX
+SBOM (`tools/release/sbom.ps1`) and `SHA256SUMS`, which the owner signs with the
+release key (`tools/release/sign.ps1`). The zip holds `THIRD-PARTY-NOTICES.txt`;
+`tools/release/notices.ps1` writes it from the compiler's own licence files, and
+the release build refuses to run when it does not match the compiler in use.
+
+## Reproducible builds
+
+From 0.3.0 the release binaries are reproducible. The same source built with the
+same toolchain gives the same bytes in any folder. The build scripts map source
+paths to `.` and `toolchain`, and link with `/Brepro`, which writes a hash of the
+output where the link time used to go. The release's `manifest.json` records
+the toolchain: Windhawk's version, clang, mingw-w64, C++/WinRT and the Windows
+SDK whose `fxc.exe` compiled the shaders.
+
+To check a release against its source, check out its tag, then run the release
+build's steps and compare the binaries with its `manifest.json`:
+
+```powershell
+./tools/release/verify-build.ps1 -Manifest '<extracted zip>/manifest.json'
+```
+
+It ends with `VERIFY PASS` when every binary matches. It lists any binary that
+differs and any toolchain version that differs from the release's.
 
 ## Check the DWM pins
 

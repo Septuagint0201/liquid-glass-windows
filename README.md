@@ -3,8 +3,8 @@
 Real-time liquid glass on Windows 11's own shell: a refractive, blurred, light-catching glass that shows what is
 really behind it, drawn on the GPU (C++23, Direct3D 11, DirectComposition, HLSL).
 
-> **Status: public source preview `0.2.7-preview.1` (2026-12-18).** It works and is in daily use on its author's PC,
-> but it changes how Windows draws its shell from inside Windows' own processes. Read
+> **Status: `0.3.0` (2026-12-20), the first release after the 0.2 source previews.** It is in daily use on its
+> author's PC, but it changes how Windows draws its shell from inside Windows' own processes. Read
 > [DISCLOSURE.md](DISCLOSURE.md) before you run it, and [Known issues](#known-issues) below.
 
 ## What gets glass
@@ -31,7 +31,7 @@ machine ran are included (see [DISCLOSURE.md](DISCLOSURE.md)). Windows 10 and AR
 
 ## Install
 
-Download the release zip, check its SHA-256 against the `.sha256` file beside it, extract it to a folder of your own
+Download the release zip, check it ([Checking a download](#checking-a-download)), extract it to a folder of your own
 (for example `%LOCALAPPDATA%\Programs\LiquidGlass`) and run `lg_panel.exe` there. Its Set up page shows each consent
 in [DISCLOSURE.md](DISCLOSURE.md)'s words and installs what you tick: the glass then starts at each sign-in with the
 panel, and the Start menu gets a "Liquid Glass" entry (the DWM part adds an elevated sign-in task and asks for
@@ -44,6 +44,27 @@ Sign out and back in before you delete the folder: Explorer and the shell hosts 
 they restart.
 
 Needs PowerShell 7 (`pwsh`).
+
+## Checking a download
+
+From 0.3.0 each release has these files beside the zip:
+
+- `SHA256SUMS`: the SHA-256 of the zip and of its SBOM.
+- `SHA256SUMS.sig`: an SSH signature of `SHA256SUMS` by the release key. Its public half is
+  [release-signing/allowed_signers](release-signing/allowed_signers), fingerprint `SHA256:T9deMUVASMffSA76grIGBY8qooC2LTJK5att5aKXM8I`.
+- `liquid-glass-<version>.spdx.json`: the SBOM (SPDX 2.3). It lists every file in the zip with its hashes and licence,
+  and the third-party parts the binaries contain.
+
+In PowerShell, in the folder with the downloads and a copy of `allowed_signers`:
+
+    cmd /c "ssh-keygen -Y verify -f allowed_signers -I liquid-glass-release -n file -s SHA256SUMS.sig < SHA256SUMS"
+    (Get-FileHash liquid-glass-0.3.0.zip).Hash
+
+The first command must print `Good "file" signature for liquid-glass-release` (`ssh-keygen` comes with Windows'
+OpenSSH client). The hash must match the zip's line in `SHA256SUMS`.
+
+The binaries can also be rebuilt from the release's tag and compared byte for byte with the release:
+`tools/release/verify-build.ps1 -Manifest <manifest.json from the zip>` ([docs/building.md](docs/building.md)).
 
 ## Build from source
 
@@ -68,6 +89,10 @@ above is what ships.
 
 ## Known issues
 
+- **The taskbar requires one active display.** With two displays the taskbar stays native even if the DWM
+  glass works on both.
+- **Repeated resolution changes** can switch the glass off temporarily. On a 26H2 VM, four quick changes
+  triggered a five-minute wait before the next start. This remains open.
 - **A taskbar hang at Win+Space** (seen once, 2026-12-04): the taskbar stopped answering as the input switcher
   opened, and Windows closed Explorer about 15 seconds later; the glass came back with the new Explorer. The cause
   is not known yet. If it happens to you, the glass saves a dump of Explorer in `%LOCALAPPDATA%\LiquidGlass\dumps`:
@@ -90,5 +115,7 @@ problems privately: [SECURITY.md](SECURITY.md).
 
 ## License
 
-[MIT](LICENSE). The renderer took [liquidDX11](https://github.com/Pondot/liquidDX11) as a conceptual reference; no
+[MIT](LICENSE). The release binaries link the compiler's runtime libraries statically (LLVM's and MinGW-w64's)
+and contain C++/WinRT's headers: their notices are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which is
+also in the zip. The renderer took [liquidDX11](https://github.com/Pondot/liquidDX11) as a conceptual reference; no
 source from it is included ([references](docs/references.md)).

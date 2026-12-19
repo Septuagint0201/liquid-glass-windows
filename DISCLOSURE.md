@@ -1,6 +1,6 @@
 # Disclosure: what Liquid Glass runs, where, and what it touches
 
-**Version:** 0.2.7-preview.1 (public source preview). **Written:** 2026-12-04, updated 2026-12-18, for the exported source and the
+**Version:** 0.3.0. **Written:** 2026-12-04, updated 2026-12-20, for the exported source and the
 builds made from it by `tools/release/build.ps1`.
 
 Liquid Glass draws glass on Windows 11's own shell: the taskbar and its menus, Start, Search, Quick Settings, the
@@ -14,7 +14,7 @@ Run it only on a PC you own or administer.
 | Part | Runs as | Inside which process | How it gets there |
 |---|---|---|---|
 | **Taskbar glass** (`taskbar_runtime.dll`) | your user, medium integrity | `explorer.exe` | `session_host.exe` asks Windows' documented XAML diagnostics interface (`InitializeXamlDiagnosticsEx`) to load it, as a developer tool would. |
-| **Session host** (`session_host.exe`) and **keeper** (`always_on.ps1`, PowerShell 7) | your user | their own processes | Started by you, or at sign-in by a shortcut in your Startup folder. The keeper starts a new session after Explorer restarts, and after sleep. |
+| **Session host** (`session_host.exe`) and **keeper** (`always_on.ps1`, PowerShell 7) | your user | their own processes | Started by you, or at sign-in by a shortcut in your Startup folder (it runs Windows PowerShell, which starts PowerShell 7). The keeper starts a new session after Explorer restarts, and after sleep. |
 | **Shell glass** (`shell_glass_tap.dll`) | your user | `StartMenuExperienceHost.exe`, `SearchHost.exe`, `ShellExperienceHost.exe`, `ShellHost.exe` | One `shell_glass_host.exe` per panel, through the same XAML diagnostics interface, when the panel is shown. These hosts are app containers: the build folder is made readable by their app-container identities. |
 | **DWM fake glass** (`lg_dwm_adapter.dll`), optional | `dwm.exe`'s own account | `dwm.exe` | `lg_dwm_launcher.exe`, run elevated, writes the DLL's path into DWM and starts a thread at `LoadLibraryW` (it takes the debug privilege for that). At sign-in a scheduled task with highest privileges runs it. |
 | **Backdrop helper** (`lg_backdrop_helper.exe`), with the DWM part | your user, or elevated for classic title bars | its own process | Asks DWM for an Acrylic backdrop on the windows the rules take (`DwmSetWindowAttribute`), and gives every window its own type back when it stops. |
@@ -74,7 +74,9 @@ part of a running install) downloads Microsoft's public symbols and DWM's files 
 ## Starting at sign-in, and removing it
 
 - `startup.ps1 -Action install` (with the consent switches) saves your consent, tied to the exact build files, and
-  puts one shortcut in your Startup folder. With the DWM part it also registers the scheduled task
+  puts one shortcut in your Startup folder. The shortcut runs Windows PowerShell with the execution policy bypassed
+  for that one script, `startup.ps1`. At each sign-in, the script finds PowerShell 7 (PATH, then `%ProgramFiles%`,
+  then the copy that ran the install) and hands it the start. With the DWM part, install also registers the scheduled task
   "Liquid Glass DWM" (highest privileges, at your sign-in) and copies the DWM files to `%ProgramFiles%`. The panel's
   Set up page runs exactly these steps with the consents you tick.
 - With the panel (`-PanelPath`), the consent also holds the panel's path and SHA-256, and the Start menu gets its
