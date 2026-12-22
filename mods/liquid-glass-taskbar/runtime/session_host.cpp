@@ -359,6 +359,7 @@ int wmain(int argc,wchar_t** argv) {
             while(!read32(data.unsubscribed) && !read32(data.abandoned) && GetTickCount64()<deadline) Sleep(50);
             std::cout<<"session_finished cleanup="<<read32(data.cleanup)<<" unsubscribed="<<read32(data.unsubscribed)
                 <<" presents="<<read32(data.presents)<<" debug_issues="<<read32(data.debug_issues)<<" error="<<read32(data.error)<<'\n'<<"session_faults="<<read32(data.faults)<<'\n'<<"session_first_fault="<<narrow(data.first_fault)<<'\n'<<"session_relayouts="<<read32(data.relayouts)<<'\n';
+            print_inventory(std::cout,data);
             print_profile(std::cout,data);
             return read32(data.cleanup)==1 && read32(data.unsubscribed)==1 && !read32(data.error) && !read32(data.debug_issues) ? 0 : 1;
         }
@@ -614,6 +615,7 @@ int wmain(int argc,wchar_t** argv) {
             <<"session_idle_skips="<<read32(data.idle_skips)<<'\n'
             <<"session_stop_commanded="<<((stop_sent || read32(data.stop)) ? 1 : 0)<<'\n'
             <<"session_longest_pause_ms="<<longest_pause<<'\n';
+        print_inventory(std::cout,data);
         print_profile(std::cout,data);
         return owned || (read32(data.cleanup)==1 && read32(data.unsubscribed)==1 && !read32(data.error) && !read32(data.debug_issues)) ? 0 : 1;
     } catch(std::exception const& e) { std::cerr<<"FAIL "<<e.what()<<'\n'; return 1; }

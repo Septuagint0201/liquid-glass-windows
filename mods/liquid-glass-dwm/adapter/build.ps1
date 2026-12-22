@@ -26,7 +26,7 @@ if($LASTEXITCODE){ throw 'clear shader build failed' }
 $flags=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-static','-DNOMINMAX','-DUNICODE','-D_UNICODE')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)+(Get-LiquidGlassReproducibleLinkFlags)
 & $Compiler @flags @pinDefine "-DLG_FRAME_SLOT_INDEX=$FrameSlot" ('-I'+$out) -shared (Join-Path $PSScriptRoot 'adapter.cpp') -o (Join-Path $out 'lg_dwm_adapter.dll') -ladvapi32 -ldwmapi
 if($LASTEXITCODE){ throw 'adapter build failed' }
-& $Compiler @flags @pinDefine -municode (Join-Path $PSScriptRoot 'launcher.cpp') -o (Join-Path $out 'lg_dwm_launcher.exe') -ladvapi32 -lbcrypt
+& $Compiler @flags @pinDefine -municode (Join-Path $PSScriptRoot 'launcher.cpp') -o (Join-Path $out 'lg_dwm_launcher.exe') -ladvapi32 -lbcrypt -lwevtapi
 if($LASTEXITCODE){ throw 'launcher build failed' }
 & $Compiler @flags -municode -mwindows (Join-Path $PSScriptRoot 'backdrop_helper.cpp') -o (Join-Path $out 'lg_backdrop_helper.exe') -ldwmapi -lshell32 -ldxgi
 if($LASTEXITCODE){ throw 'backdrop helper build failed' }

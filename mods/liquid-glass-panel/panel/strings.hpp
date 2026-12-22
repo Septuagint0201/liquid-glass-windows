@@ -22,6 +22,8 @@ inline constexpr wchar_t refused[]=L" refused";
 inline constexpr wchar_t faulted[]=L" stopped at a fault";
 inline constexpr wchar_t shell_gave_up[]=L" glass gave up";
 inline constexpr wchar_t dwm_blind[]=L"the DWM glass sees no Acrylic pass";
+// 0.3.1 (S6c): Windows' capture service was restarted and this Explorer cannot reach the new one (seen on 23H2).
+inline constexpr wchar_t capture_restarted[]=L"Windows' capture service restarted; the glass returns when Explorer restarts or at sign-in";
 inline constexpr wchar_t dwm_next_sign_in[]=L"the DWM glass comes back at the next sign-in";
 inline constexpr wchar_t dwm_unpinned[]=L"the DWM glass stays out: Windows' DWM files are newer than this release";
 // The menu.
@@ -94,7 +96,7 @@ inline constexpr std::pair<wchar_t const*,wchar_t const*> xaml_words[]{
     {L"save_look",L"Save as a profile"},
     // The DWM page (S6).
     {L"nav_dwm",L"DWM glass"},{L"dwm_title",L"DWM glass"},
-    {L"dwm_intro",L"The DWM fake glass: File Explorer windows, classic title bars and the apps you choose get a glass that DWM draws. It is attached at each sign-in."},
+    {L"dwm_intro",L"The DWM fake glass: File Explorer windows, classic title bars and the apps you choose get a glass that DWM draws. It is attached at each sign-in and after DWM restarts."},
     {L"dwm_state",L"State"},{L"dwm_refresh",L"Read the state again"},
     {L"dwm_missing_title",L"Not installed"},
     {L"dwm_missing",L"The DWM part was not chosen at setup. To add it, set up again with it: startup.ps1 -Action install with -AllowDwmFakeGlass and -DwmDirectory (INSTALL.md)."},
@@ -129,7 +131,7 @@ inline constexpr std::pair<wchar_t const*,wchar_t const*> xaml_words[]{
     {L"consent_banners",L"Also notification banners"},
     {L"consent_jumplists",L"Also taskbar jump lists"},
     {L"setup_dwm",L"The DWM fake glass (optional)"},
-    {L"consent_dwm",L"File Explorer windows and classic title bars: an adapter loaded into dwm.exe at each sign-in by a scheduled task with highest privileges. Installing it asks for administrator rights once. DWM tools such as DWMBlurGlass must not run beside it."},
+    {L"consent_dwm",L"File Explorer windows and classic title bars: an adapter loaded into dwm.exe at each sign-in, and after DWM restarts, by a scheduled task with highest privileges. Installing it asks for administrator rights once. DWM tools such as DWMBlurGlass must not run beside it."},
     {L"setup_fps",L"Frames a second, at most"},
     {L"setup_go",L"Set up and start"},
     {L"nav_about",L"About"},{L"about_title",L"About"},

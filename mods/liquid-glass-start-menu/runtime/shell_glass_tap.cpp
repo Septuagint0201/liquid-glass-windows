@@ -182,14 +182,23 @@ bool same(X::CornerRadius const& a,X::CornerRadius const& b) {
 bool same(X::Thickness const& a,X::Thickness const& b) {
     return std::abs(a.Left-b.Left)<0.01 && std::abs(a.Top-b.Top)<0.01 && std::abs(a.Right-b.Right)<0.01 && std::abs(a.Bottom-b.Bottom)<0.01;
 }
-// capsules false: never capsule ends, the panel's radius at least (a notification's plate, below).
-X::CornerRadius rounder(X::CornerRadius const& c,double w,double h,double panel_radius,bool capsules=true) {
+X::CornerRadius rounder(X::CornerRadius const& c,double w,double h,double panel_radius) {
     const double side=std::min(w,h),cap=side/2;
     // Even: the round corners are all alike (Quick Settings' split tiles are two halves, each
     // round on its outer side only; as capsule ends they make one capsule).
     const double corners[4]{c.TopLeft,c.TopRight,c.BottomRight,c.BottomLeft}; double first{}; bool even{true};
     for(double r:corners) if(r>0) { if(first==0) first=r; else even=even && std::abs(r-first)<0.01; }
-    auto up=[&](double r){ return r<=0 ? 0.0 : (capsules && even && side<=capsule_side) ? cap : std::min(cap,std::max(r,panel_radius)); };
+    auto up=[&](double r){ return r<=0 ? 0.0 : (even && side<=capsule_side) ? cap : std::min(cap,std::max(r,panel_radius)); };
+    return {up(c.TopLeft),up(c.TopRight),up(c.BottomRight),up(c.BottomLeft)};
+}
+// A notification's plate in Notification Center (#ItemOpaquePlating, 4 DIP natively): 20 DIP, at most 0.4 of its shorter
+// side, so a one-line notification (28 DIP tall) stays a card and never becomes a pill (2026-12-10). Was 8 DIP (the
+// card's own radius, rounder() without capsule ends) until 2026-12-22, when the owner found it too small beside the
+// glass's round shapes. Never less than the plate's own. Not laid out yet (w or h under 1): 20 DIP.
+constexpr double plate_radius=20,plate_share=0.4;
+X::CornerRadius plate_corners(X::CornerRadius const& c,double w,double h) {
+    const double most=w>=1 && h>=1 ? std::min(plate_radius,std::min(w,h)*plate_share) : plate_radius;
+    auto up=[&](double r){ return r<=0 ? 0.0 : std::max(r,most); };
     return {up(c.TopLeft),up(c.TopRight),up(c.BottomRight),up(c.BottomLeft)};
 }
 // A window-mode card's own fill and corner: a Grid (Notification Center, Quick Settings), a Border
@@ -246,6 +255,10 @@ struct Plane {
     unsigned moved_content{}; // changes this walk that move an element's content (counted to mark its children settling)
     unsigned walk_moved{}; // moved_content when the walk began
     std::weak_ptr<Plane> self; // for callbacks the shell makes later
+    // Notification Center's notification plates (#ItemOpaquePlating), as the shell adds them (keep_plates, 2026-12-21).
+    struct PlateInbox { std::mutex lock; std::vector<com_ptr<::IInspectable>> added; };
+    std::shared_ptr<PlateInbox> plate_inbox{std::make_shared<PlateInbox>()};
+    std::vector<winrt::weak_ref<X::Controls::Border>> plates; unsigned plates_kept{},plates_told{};
     // Quick Settings' page switches (M4 S5): the card's height as last walked; a new height is walked
     // at once, inside the layout pass, before the frame is drawn. On 2026-11-22, each switch between the
     // home page and a sub-page exposed native acrylic for 28 to 75 ms, with tints and centring updated
@@ -262,6 +275,10 @@ struct Plane {
     lg_shell::Channel* channel{};
     bool dump_layout{}; // Quick Settings: its first card's layout written to the notes once (no text, no media card)
     bool qs_layout{}; // Quick Settings: its layout centred in the glass and its footer placed by it
+#ifdef LG_SHELL_NC_DIAG
+    // Diagnostics build only (2026-12-21): Notification Center's notification plates, walk by walk and frame by frame.
+    bool nc_diag{}; unsigned nc_dumps{},nc_rows{}; std::wstring nc_last;
+#endif
     // Quick Settings' sub-pages (M4 S5): the page shown (#FullScreenPageRoot), since when, and its layout written once.
     void* page_key{}; ULONGLONG page_seen_at{}; bool page_dumped{}; int page_dumps{};
     // M4 S8: the music card's layout once per connection; the growth last published per card (a change
@@ -553,6 +570,7 @@ std::wstring transform_text(X::UIElement const& ui) {
 // clip: what a scrolling list lets show of this element (its viewports' intersection, left, top,
 // right, bottom in the panel's coordinates). anchored: inside a footer placed by the glass's edges
 // (above), so its insets count from the glass's edges, and more growth does not help it fit a corner.
+void remember_plate(Plane& p,X::Controls::Border const& b);
 void reshape_one(Plane& p,X::DependencyObject const& at,X::FrameworkElement const& panel,int index,bool is_panel,bool leaf,std::array<double,4> const& clip,bool anchored,bool settling) {
     auto fe=at.try_as<X::FrameworkElement>(); if(!fe) return;
     const auto glass=p.shape(index);
@@ -1090,9 +1108,11 @@ void reshape_one(Plane& p,X::DependencyObject const& at,X::FrameworkElement cons
         if(!(known && std::abs(w-it->second.width)<0.5 && std::abs(h-it->second.height)<0.5)) {
             const auto original=known ? it->second.original : radius;
             // A notification's plate (Notification Center's #ItemOpaquePlating, 4 DIP natively) is a card like
-            // the notifications above and below it, 8 DIP (2026-12-10: a one-line notification's, 328x28,
-            // was made a pill, the capsule rule being for buttons and rows).
-            auto want=rounder(original,w,h,p.radius,fe.Name()!=L"ItemOpaquePlating");
+            // the notifications above and below it (2026-12-10: a one-line notification's, 328x28, was made a
+            // pill, the capsule rule being for buttons and rows): plate_corners.
+            const bool plate=fe.Name()==L"ItemOpaquePlating";
+            if(plate) if(auto b=fe.try_as<X::Controls::Border>()) remember_plate(p,b);   // kept round every frame (keep_plates)
+            auto want=plate ? plate_corners(original,w,h) : rounder(original,w,h,p.radius);
             // The music card's album cover (#ThumbnailImage's frame) uses a smaller corner radius than the
             // rest of the card (2026-11-23).
             // The rule above made a square cover 8 DIP and a wide one (58.4x32.8) a capsule; 6 DIP,
@@ -1207,6 +1227,60 @@ void dump_layout(X::DependencyObject const& at,X::FrameworkElement const& card,i
     }
     for(int32_t i=0;i<count;++i) dump_layout(X::Media::VisualTreeHelper::GetChild(at,i),card,depth+1,lines,limit,max_depth);
 }
+#ifdef LG_SHELL_NC_DIAG
+// Diagnostics build only (2026-12-21, the owner's report: a notification's plate in Notification Center is not round
+// smoothly, and shows its native corner while Clear all slides it out). Each #ItemOpaquePlating with its ancestors up
+// to the list item, its corners, box, opacity and transforms; the first walks also write the item's subtree.
+void nc_plates(X::DependencyObject const& at,std::vector<X::FrameworkElement>& out,int depth) {
+    if(depth>48 || out.size()>=6) return;
+    if(auto fe=at.try_as<X::FrameworkElement>(); fe && fe.Name()==L"ItemOpaquePlating") { out.push_back(fe); return; }
+    const int32_t n=X::Media::VisualTreeHelper::GetChildrenCount(at);
+    for(int32_t i=0;i<n;++i) nc_plates(X::Media::VisualTreeHelper::GetChild(at,i),out,depth+1);
+}
+std::wstring nc_plate_text(X::FrameworkElement const& card,X::FrameworkElement const& fe) {
+    Shape s(fe); const auto r=s ? s.visit([](auto const& e){ return e.CornerRadius(); }) : X::CornerRadius{};
+    const auto o=fe.TransformToVisual(card).TransformPoint({0,0});
+    wchar_t t[400]; swprintf_s(t,L"%ls %.1fx%.1f at %.1f,%.1f r %.1f,%.1f,%.1f,%.1f op %.2f fill %ls",short_class(fe).c_str(),fe.ActualWidth(),fe.ActualHeight(),o.X,o.Y,
+        r.TopLeft,r.TopRight,r.BottomRight,r.BottomLeft,fe.Opacity(),s ? brush_text(s.visit([](auto const& e){ return e.Background(); })).c_str() : L"-");
+    std::wstring text=t;
+    int up=0; for(X::DependencyObject a=X::Media::VisualTreeHelper::GetParent(fe);a && up<8;a=X::Media::VisualTreeHelper::GetParent(a),++up) {
+        auto n=a.try_as<X::FrameworkElement>(); if(!n) continue;
+        Shape sa(n); const auto ra=sa ? sa.visit([](auto const& e){ return e.CornerRadius(); }).TopLeft : -1.0;
+        wchar_t row[200]; swprintf_s(row,L" < %ls#%ls r %.1f op %.2f%ls%ls",short_class(n).c_str(),n.Name().c_str(),ra,n.Opacity(),transform_text(n).c_str(),n.Clip() ? L" clip" : L"");
+        text+=row;
+        // The list item presenter's own children that draw (its backplate Border beside the item's view).
+        if(auto lvip=n.try_as<X::Controls::Primitives::ListViewItemPresenter>()) {
+            const auto pr=lvip.CornerRadius(); wchar_t pre[200]; swprintf_s(pre,L" [presenter r %.1f,%.1f,%.1f,%.1f bg %ls pointer-over %ls]",pr.TopLeft,pr.TopRight,pr.BottomRight,pr.BottomLeft,
+                brush_text(lvip.Background()).c_str(),brush_text(lvip.PointerOverBackground()).c_str()); text+=pre;
+            const int32_t kids=X::Media::VisualTreeHelper::GetChildrenCount(n);
+            for(int32_t k=0;k<kids;++k) if(auto b=X::Media::VisualTreeHelper::GetChild(n,k).try_as<X::Controls::Border>()) {
+                const auto br=b.CornerRadius(); wchar_t bp[220]; swprintf_s(bp,L" [backplate %.1fx%.1f r %.1f,%.1f,%.1f,%.1f op %.2f fill %ls stroke %ls]",b.ActualWidth(),b.ActualHeight(),br.TopLeft,br.TopRight,br.BottomRight,br.BottomLeft,b.Opacity(),
+                    brush_text(b.Background()).c_str(),brush_text(b.BorderBrush()).c_str()); text+=bp; }
+        }
+        if(short_class(n).find(L"ListViewItem")!=std::wstring::npos && short_class(n).find(L"Presenter")==std::wstring::npos) break;
+    }
+    return text;
+}
+void nc_diag_note(Plane& p,wchar_t const* when) {
+    if(!p.cards[0] || p.nc_rows>=600) return;
+    std::vector<X::FrameworkElement> plates; nc_plates(p.cards[0],plates,0);
+    std::wstring all; for(auto const& fe:plates) all+=L" | "+nc_plate_text(p.cards[0],fe);
+    if(all==p.nc_last) return;
+    p.nc_last=all; ++p.nc_rows;
+    wchar_t head[80]; swprintf_s(head,L"nc %ls %llu: %zu plate(s)",when,GetTickCount64()%100000,plates.size()); note((std::wstring(head)+all).c_str());
+    if(!plates.empty() && p.nc_dumps<3 && std::wstring_view(when)==L"walk") {
+        ++p.nc_dumps; X::DependencyObject item=plates[0];
+        for(int up=0;up<8 && item;++up) { auto n=item.try_as<X::FrameworkElement>(); if(n && short_class(n).find(L"ListViewItem")!=std::wstring::npos && short_class(n).find(L"Presenter")==std::wstring::npos) break; item=X::Media::VisualTreeHelper::GetParent(item); }
+        if(item) { int lines=0; note(L"nc the first notification's item:"); try { dump_layout(item,p.cards[0],0,lines,160,20); } catch(...) { note(L"  (stopped by an error)"); } }
+    }
+}
+#endif
+// A notification plate for keep_plates (below): found by the walk, or reported when the TAP connected.
+void remember_plate(Plane& p,X::Controls::Border const& b) {
+    void* const key=get_abi(b.as<winrt::Windows::Foundation::IUnknown>());
+    for(auto const& w:p.plates) if(auto x=w.get(); x && get_abi(x.as<winrt::Windows::Foundation::IUnknown>())==key) return;
+    if(p.plates.size()<256) p.plates.push_back(winrt::make_weak(b));
+}
 // Quick Settings' inner clip (above): out by the glass's growth while the glass is up and round, its
 // own insets otherwise. A new clip object (the shell made another) is taken as native as found.
 void open_inner_clip(Plane& p) {
@@ -1257,6 +1331,9 @@ void reshape_slice(std::shared_ptr<Plane> const& plane,bool at_once=false) {
                 try { dump_layout(p.cards[1],p.cards[1],0,lines,160); } catch(...) { note(L"  (layout dump stopped by an error)"); }
             }
             try { open_inner_clip(p); } catch(...) {}
+#ifdef LG_SHELL_NC_DIAG
+            if(p.nc_diag) try { nc_diag_note(p,L"walk"); } catch(...) {}
+#endif
             for(auto& panel:p.culprit) for(auto& c:panel) c.clear();
             if(!p.clear) p.clear=X::Media::SolidColorBrush(winrt::Windows::UI::Color{0,0,0,0});
             // The native shadow on the panels and on the elements around them (as for the flyouts, M2).
@@ -1480,6 +1557,41 @@ void let_go(Plane& p) {
     }
     if(gone && p.let_go_told<20) { ++p.let_go_told; wchar_t row[160]; swprintf_s(row,L"  %u changed elements out of the tree for 30 s given back and let go (%zu kept)",gone,p.shaped.size()); note(row); }
 }
+// Notification Center's notification plates (#ItemOpaquePlating, 4 DIP natively) get the round preset's corner
+// (plate_corners) as soon as the glass is up and again every frame while it stays up, not only at the walks (2026-12-21,
+// the owner's report: the native corner during Clear all). The list's recycled containers (Clear all, a dismissed
+// notification) came back with the native corner until the next walk. The shell adds each plate to its tree
+// once (OnVisualTreeChange: plate_inbox); a recycled container keeps its plate and has its corner set again, which the
+// next frame puts back. The records are the walk's (Shaped), so the glass's end gives the native corner back as it does
+// for every other rounded element. On the UI thread.
+void keep_plates(Plane& p) {
+    {
+        std::vector<com_ptr<::IInspectable>> added;
+        { std::lock_guard hold(p.plate_inbox->lock); added.swap(p.plate_inbox->added); }
+        for(auto& a:added) if(auto b=a.try_as<X::Controls::Border>()) remember_plate(p,b);
+    }
+    if(!p.hidden || !p.channel || !p.channel->shape_round || p.plates.empty()) return;
+    unsigned kept=0;
+    for(auto it=p.plates.begin();it!=p.plates.end();) {
+        auto b=it->get(); if(!b) { it=p.plates.erase(it); continue; } ++it;
+        const auto now=b.CornerRadius();
+        void* const key=get_abi(b.as<winrt::Windows::Foundation::IUnknown>());
+        auto rec=p.shaped.find(key);
+        if(rec!=p.shaped.end() && !rec->second.element.get()) { p.shaped.erase(rec); rec=p.shaped.end(); }
+        if(rec!=p.shaped.end() && rec->second.rounded && same(now,rec->second.applied)) continue;   // as set
+        // As found, or as the shell set it again since: taken as native, and given back at the glass's end.
+        const double w=b.ActualWidth(),h=b.ActualHeight();
+        const auto want=plate_corners(now,w,h);
+        if(same(want,now)) continue;
+        if(rec==p.shaped.end()) rec=p.shaped.emplace(key,shaped_for(b)).first;
+        auto& e=rec->second; e.original=now; e.applied=want; e.rounded=true; e.width=w; e.height=h;
+        b.CornerRadius(want); ++kept;
+    }
+    if(kept) {
+        p.plates_kept+=kept;
+        if(p.plates_told<20) { ++p.plates_told; wchar_t row[160]; swprintf_s(row,L"notification plates kept round: %u now, %u in all (%zu known)",kept,p.plates_kept,p.plates.size()); note(row); }
+    }
+}
 // Everything changed is given back where it still holds what was set.
 void unshape(Plane& p) {
     for(auto& [key,e]:p.shaped) if(auto fe=e.held ? e.held : e.element.get()) try { give_back(p,fe,e); } catch(...) {}
@@ -1495,6 +1607,8 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
     // Survey (test only, shell_glass_host --survey; 24H2 adaptation, 2026-12-03): the frame element by name, any type,
     // and its tree written to the notes; no plane is inserted.
     bool survey{}; com_ptr<::IInspectable> surveyed; std::wstring surveyed_type;
+    // Notification Center's notification plates as the shell adds them, for the plane (keep_plates).
+    std::shared_ptr<Plane::PlateInbox> plate_inbox{std::make_shared<Plane::PlateInbox>()};
 
     HRESULT __stdcall SetSite(IUnknown* site) noexcept override {
         if(!site) return S_OK;
@@ -1519,6 +1633,12 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
             const std::wstring_view name(element.Name),type(element.Type);
             if(survey) {
                 if(!surveyed && name==target->frame) { check_hresult(diagnostics->GetIInspectableFromHandle(element.Handle,surveyed.put())); surveyed_type=type; found_at=last; }
+                return S_OK;
+            }
+            if(name==L"ItemOpaquePlating" && type==L"Windows.UI.Xaml.Controls.Border" && std::wstring_view(target->name)==L"notifications") {
+                com_ptr<::IInspectable> plate;
+                if(SUCCEEDED(diagnostics->GetIInspectableFromHandle(element.Handle,plate.put())) && plate) {
+                    std::lock_guard hold(plate_inbox->lock); if(plate_inbox->added.size()<256) plate_inbox->added.push_back(std::move(plate)); }
                 return S_OK;
             }
             if(target->window_mode()) {
@@ -1618,7 +1738,11 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
         if(window_mode ? !found_cards[0] : !found) { fail_early(2,HRESULT_FROM_WIN32(ERROR_NOT_FOUND)); return; }
         if(!window) { fail_early(3,HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE)); return; }
         auto plane=std::make_shared<Plane>(); plane->window_mode=window_mode; plane->channel=channel; plane->self=plane; plane->window=window;
+        plane->plate_inbox=self->plate_inbox;   // the plates the shell reported while the TAP connected
         plane->dump_layout=plane->qs_layout=std::wstring(target.name)==L"quicksettings";
+#ifdef LG_SHELL_NC_DIAG
+        plane->nc_diag=std::wstring(target.name)==L"notifications";
+#endif
         winrt::Windows::UI::Core::CoreDispatcher dispatcher{nullptr};
         if(window_mode) {
             for(int i=0;i<lg_shell::max_islands;++i) { if(found_cards[i]) plane->cards[i]=found_cards[i].as<X::FrameworkElement>(); plane->card_names[i]=std::wstring(target.cards[i]); }
@@ -1684,6 +1808,10 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
             if(plane->window_mode) islands();
             ch.frame_x=LONG(at.X*scale+0.5f); ch.frame_y=LONG(at.Y*scale+0.5f); InterlockedIncrement(&ch.frame_sequence);
             if(plane->window_mode) fit_region_soon(plane);
+            if(plane->window_mode && !plane->plates.empty()) try { keep_plates(*plane); } catch(...) {}
+#ifdef LG_SHELL_NC_DIAG
+            if(plane->nc_diag) try { nc_diag_note(*plane,L"frame"); } catch(...) {}
+#endif
             plane->passes=0; plane->held=false; plane->margin_moves=0; plane->walk_changes=0; // a frame: layout came to rest
         };
         struct Result { std::atomic<HRESULT> hr{E_PENDING}; std::atomic<LONG> step{4}; };
@@ -1804,6 +1932,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
             if(!hide && p.hidden) unshape(p);
             p.hidden=hide;
             if(hide) p.dirty=true; // the loop below starts the first walk
+            if(hide && p.window_mode) try { keep_plates(p); } catch(...) {}   // the plates round before the first walk
         };
         // Window mode: the window's region (2026-11-22: Quick Settings' and Notification
         // Center's glass was cut off at the old edge). Both windows have a region, a rectangle round

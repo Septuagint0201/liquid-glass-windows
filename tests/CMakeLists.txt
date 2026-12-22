@@ -99,6 +99,14 @@ if(MINGW)
 endif()
 add_test(NAME liquid_glass_taskbar.crash_record COMMAND liquid_glass_runtime_crash_record)
 
+add_executable(liquid_glass_runtime_inventory_watch runtime_inventory_watch_tests.cpp)
+target_compile_features(liquid_glass_runtime_inventory_watch PRIVATE cxx_std_20)
+add_test(NAME liquid_glass_taskbar.inventory_watch COMMAND liquid_glass_runtime_inventory_watch)
+
+add_executable(liquid_glass_dwm_exit dwm_exit_tests.cpp)
+target_compile_features(liquid_glass_dwm_exit PRIVATE cxx_std_20)
+add_test(NAME liquid_glass_dwm.exit_cause COMMAND liquid_glass_dwm_exit)
+
 add_executable(liquid_glass_runtime_quality runtime_quality_tests.cpp)
 target_compile_features(liquid_glass_runtime_quality PRIVATE cxx_std_20)
 add_test(NAME liquid_glass_taskbar.quality COMMAND liquid_glass_runtime_quality)

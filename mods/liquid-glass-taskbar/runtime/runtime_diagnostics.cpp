@@ -507,6 +507,7 @@ struct RuntimeTap:implements<RuntimeTap,IObjectWithSite,IVisualTreeServiceCallba
                         self->policies.revoke(); return;
                     }
                     InterlockedExchange(&data.ready,1); const auto start=GetTickCount64(); ULONGLONG incomplete{},next_inventory{},next_revive{}; unsigned revive_asks{};
+                    InventoryWatch inventory; // 0.3.1: an unreadable inventory is not a foreign tool (inventory_watch.hpp)
 #ifdef LG_RUNTIME_SUBSCRIBE_ONLY
                     (void)start;
 #endif
@@ -539,7 +540,11 @@ struct RuntimeTap:implements<RuntimeTap,IObjectWithSite,IVisualTreeServiceCallba
                         if(torn) InterlockedExchange(&data.error,E_INVALIDARG);
                         if(GetTickCount64()>=next_inventory) {
                             next_inventory=GetTickCount64()+500;
-                            if(foreign_consumer_present(GetCurrentProcessId())) InterlockedExchange(&data.foreign_consumer,1);
+                            const auto reason=inventory.read(consumer_inventory(GetCurrentProcessId()),GetTickCount64());
+                            InterlockedExchange(&data.inventory_unknown_reads,inventory.unknown_reads);
+                            InterlockedExchange(&data.inventory_unknown_longest_ms,static_cast<LONG>(inventory.longest_unknown_ms<0x7fffffffULL ? inventory.longest_unknown_ms : 0x7fffffffULL));
+                            if(reason!=ForeignReason::none && !read32(data.foreign_consumer)) {
+                                InterlockedExchange(&data.foreign_reason,static_cast<LONG>(reason)); InterlockedExchange(&data.foreign_consumer,1); }
                         }
                         if(!self->channel->owner_alive() || self->activation.finished() || torn || read32(data.foreign_consumer) || (committed && command.stop)
 #ifndef LG_RUNTIME_SUBSCRIBE_ONLY
@@ -669,17 +674,33 @@ struct RuntimeTap:implements<RuntimeTap,IObjectWithSite,IVisualTreeServiceCallba
 #else
                     const bool foreign_detach=self->public_site.detached();
 #endif
-                    if(foreign_detach || read32(data.foreign_consumer) || foreign_consumer_present(GetCurrentProcessId())) {
-                        // Never invoke stale Unadvise against a possible new owner.
-                        InterlockedExchange(&data.error,HRESULT_FROM_WIN32(ERROR_BUSY));
-                        InterlockedExchange(&data.abandoned,1); return;
-                    }
+                    if(foreign_detach && !read32(data.foreign_consumer)) InterlockedExchange(&data.foreign_reason,static_cast<LONG>(ForeignReason::detached));
+                    // 0.3.1: a session with no subscription left (its diagnostics released, or the early-Unadvise pilot)
+                    // owes no Unadvise, so it ends clean whatever the inventory says; only a session still subscribed
+                    // retries an unknown inventory (up to 5 s) and abandons on a foreign or still unknown one.
+                    bool subscribed=true;
 #ifdef LG_RUNTIME_EARLY_UNADVISE
-                    if(early_unadvised) { if(!read32(data.error)) InterlockedExchange(&data.unsubscribed,1); return; }
+                    if(early_unadvised) subscribed=false;
 #endif
 #ifdef LG_RUNTIME_PRODUCT_RELEASE
-                    if(released_diagnostics) { if(!read32(data.error)) InterlockedExchange(&data.unsubscribed,1); return; }
+                    if(released_diagnostics) subscribed=false;
 #endif
+                    auto last=Inventory::clear;
+                    if(subscribed && !foreign_detach && !read32(data.foreign_consumer)) {
+                        last=consumer_inventory(GetCurrentProcessId());
+                        for(unsigned waited=0;last==Inventory::unknown && waited<teardown_retry_ms;waited+=teardown_retry_step_ms) {
+                            Sleep(teardown_retry_step_ms); last=consumer_inventory(GetCurrentProcessId()); }
+                    }
+                    switch(teardown(subscribed,foreign_detach || read32(data.foreign_consumer),last)) {
+                    case Teardown::abandon:
+                        // Never invoke stale Unadvise against a possible new owner.
+                        if(!read32(data.foreign_reason)) InterlockedExchange(&data.foreign_reason,static_cast<LONG>(last==Inventory::foreign ? ForeignReason::module : ForeignReason::unreadable));
+                        InterlockedExchange(&data.error,HRESULT_FROM_WIN32(ERROR_BUSY));
+                        InterlockedExchange(&data.abandoned,1); return;
+                    case Teardown::unsubscribed:
+                        if(!read32(data.error)) InterlockedExchange(&data.unsubscribed,1); return;
+                    case Teardown::unadvise: break;
+                    }
                     const auto result=self->service->UnadviseVisualTreeChange(self.get());
                     if(SUCCEEDED(result)) InterlockedExchange(&data.unsubscribed,1); else InterlockedExchange(&data.error,result);
                     } catch(...) { InterlockedExchange(&self->channel->data().error,to_hresult()); self->stop_requested=true; self->policies.revoke(); }

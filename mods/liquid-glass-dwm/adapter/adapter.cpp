@@ -1530,6 +1530,17 @@ void remove_all(bool& stay) noexcept {
 // Blind (above, make_blind_event): target windows' Acrylic brushes draw (their effects marked) for 3 s with Acrylic's pass
 // never seen made. At a fresh DWM the pass is made with the first target window's first Acrylic draw, so a fresh DWM is
 // never blind. Lifted if DWM makes the pass again later. On the worker, at each listing.
+// Only marks of a window whose system backdrop is Acrylic now count (0.3.1, 2026-12-21). Every visible File Explorer
+// window is a target whatever its backdrop, and the taskbar runtime switches one to Acrylic only once its glass is on
+// the window (in its own Explorer process; with explorer_windows=fake, or after the chrome glass's first present). A
+// window left on Mica Alt (a separate Explorer process, or 24H2 and later where the chrome glass did not start) had its
+// effects marked and its Acrylic pass never came: the adapter went blind 3 s after File Explorer opened, and the helper
+// gave every window's title bar back, with nothing wrong (26H2 M, 2026-12-21: the window in the taskbar's Explorer at
+// backdrop 4, blind 5 s after it opened). This was the "blind after every sign-in on 24H2 and later" of 2026-12-20.
+bool acrylic_marked() noexcept {
+    for (int i = 0; i < 256; ++i) if (g_marked[i] && is_acrylic(static_cast<std::uint32_t>(g_marked_hwnd[i]))) return true;
+    return false;
+}
 HANDLE g_blind_event = nullptr;
 bool g_blind = false;
 ULONGLONG g_blind_since = 0;
@@ -1540,7 +1551,7 @@ void check_blind() noexcept {
         g_blind_since = 0;
         return;
     }
-    if (!g_marks_ever) return;   // no target window's Acrylic drawn yet
+    if (!acrylic_marked()) { if (!g_blind) g_blind_since = 0; return; }   // no target window's Acrylic drawn now
     if (!g_blind_since) { g_blind_since = GetTickCount64(); return; }
     if (!g_blind && GetTickCount64() - g_blind_since >= 3000) {
         g_blind = true; SetEvent(g_blind_event);
@@ -1615,7 +1626,7 @@ DWORD WINAPI worker(void*) {
                 CreateDirectoryW(g_ps_dir, nullptr);
             }
             if (g_mode != Mode::log) refresh_targets();
-            if (g_blur_amount > 0) refresh_acrylic();
+            if (g_blur_amount > 0 || g_mode == Mode::fake) refresh_acrylic();   // fake: the blind check reads it too
             // The render hook goes in last, so that marking starts with the others in place.
             const int order_probe[] = {H_PS_CREATE, H_SET_STATE, H_ADD_BATCH, H_RENDER};
             const int order_render[] = {H_RENDER};
@@ -1700,7 +1711,7 @@ DWORD WINAPI worker(void*) {
             last_list = GetTickCount64();
             if (signalled) InterlockedIncrement64(&g_refresh_signals);
             if (g_mode != Mode::none && g_mode != Mode::log) refresh_targets();
-            if (g_blur_amount > 0) refresh_acrylic();
+            if (g_blur_amount > 0 || g_mode == Mode::fake) refresh_acrylic();   // fake: the blind check reads it too
             check_blind();
             // The counts every 2 s for the first minute after the load (the tests read them), then every 5 minutes, and
             // the log kept under about 4 MB (M6 S6, 2026-12-02: every 2 s it grew by about 19 MB a day, kept for good).

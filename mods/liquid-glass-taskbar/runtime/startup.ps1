@@ -95,6 +95,8 @@ function Write-LgStartupLog([string]$text) {
 # A VM test build that skips the Windows pins (build.ps1 -AdmissionProbe) is never installed or launched.
 function Assert-LgNotProbe([string]$directory) {
     if($directory -and (Test-Path -LiteralPath (Join-Path $directory 'admission-probe.txt'))){throw "An admission-probe build (a VM test build that skips the Windows pins) is never installed: $directory"}
+    # 0.3.1: nor one whose module inventory can be made unreadable on demand (build.ps1 -InventoryFaultTest).
+    if($directory -and (Test-Path -LiteralPath (Join-Path $directory 'inventory-fault-test.txt'))){throw "An inventory-fault test build (a VM test build) is never installed: $directory"}
 }
 function Get-LgBuildIdentity([string]$directory) {
     Assert-LgNotProbe $directory
@@ -276,7 +278,7 @@ if($Action -eq 'install'){
         if(![IO.Path]::IsPathFullyQualified($PanelPath) -or $PanelPath.Contains('"') -or !(Test-Path -LiteralPath $PanelPath -PathType Leaf)){throw 'PanelPath must be the absolute path of lg_panel.exe'}
         $consent.panel_path=[IO.Path]::GetFullPath($PanelPath); $consent.panel_sha256=Get-LgPanelHash $PanelPath
     }
-    if($DwmDirectory -and !$AllowDwmFakeGlass){throw 'The DWM fake glass needs its consent switch: -AllowDwmFakeGlass (an adapter loaded into DWM at each sign-in by a task with highest privileges)'}
+    if($DwmDirectory -and !$AllowDwmFakeGlass){throw 'The DWM fake glass needs its consent switch: -AllowDwmFakeGlass (an adapter loaded into DWM at each sign-in, and after DWM restarts, by a task with highest privileges)'}
     if($AllowDwmFakeGlass){
         if(!$DwmDirectory -or ![IO.Path]::IsPathFullyQualified($DwmDirectory) -or $DwmDirectory.Contains('"')){throw 'DwmDirectory must be an absolute adapter build directory'}
         if(!(Test-Path -LiteralPath (Join-Path $DwmDirectory 'lg_dwm_adapter.dll'))){throw 'Build the DWM adapter before installing it (mods/liquid-glass-dwm/adapter/build.ps1)'}
@@ -292,7 +294,7 @@ if($Action -eq 'install'){
     "startup: installed. At the next sign-in the keeper starts with build $($consent.runtime_directory) at $FramesPerSecond fps."
     if($ShellGlassDirectory){"Then the shell glass for Start$(if($AllowShellFlyouts){', Search, Notification Center and Quick Settings'}else{' and Search'})$(if($AllowShellBanners){', notification banners'})$(if($AllowJumpLists){', taskbar jump lists'}) starts with build $($consent.shell_glass_directory)."}
     if($PanelPath){"The tray panel starts with it at sign-in, and the Start menu has an entry for it: $($consent.panel_path)."}
-    if($AllowDwmFakeGlass){"The DWM fake glass is attached at each sign-in from a copy of $($consent.dwm_directory) (switch: style.ps1 surfaces dwm=on|off)."}
+    if($AllowDwmFakeGlass){"The DWM fake glass is attached at each sign-in, and after DWM restarts, from a copy of $($consent.dwm_directory) (switch: style.ps1 surfaces dwm=on|off)."}
     "Saved consent: $consentPath. Undo with: startup.ps1 -Action remove"
     return
 }

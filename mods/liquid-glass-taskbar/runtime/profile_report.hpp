@@ -10,6 +10,12 @@ inline bool read_profile(ChannelData& data,std::array<uint64_t,profile_words>& w
     }
     return false;
 }
+// The module inventory watch at the session's end (0.3.1; inventory_watch.hpp): readings that could not be completed,
+// their longest run, and why the session ended for a foreign tool (0 it did not). run.ps1 reads foreign_reason.
+inline void print_inventory(std::ostream& out,ChannelData& data) {
+    out<<"session_inventory unknown_reads="<<read32(data.inventory_unknown_reads)<<" unknown_longest_ms="<<read32(data.inventory_unknown_longest_ms)
+       <<" foreign_reason="<<read32(data.foreign_reason)<<'\n';
+}
 inline void print_profile(std::ostream& out,ChannelData& data) {
     std::array<uint64_t,profile_words> words{};
     if(!read_profile(data,words)) { out<<"profile_snapshot_busy=1\n"; return; }

@@ -97,6 +97,11 @@ struct alignas(8) ChannelData {
     // writes the dump's path, or why there is none, and counts the request done.
     volatile LONG dispatch_stall_ms{},hang_dump_request{},hang_dump_done{};
     wchar_t hang_dump_result[260]{};
+    // Same channel (2026-12-20, 0.3.1; appended): the module inventory watch (inventory_watch.hpp). Readings that could
+    // not be completed (Windows short of memory), the longest run of them in ms, and why the session ended for a
+    // foreign tool (lg_runtime::ForeignReason: 1 a tool's module found, 2 no readable inventory for 30 s, 3 the
+    // diagnostics site detached by someone else).
+    volatile LONG inventory_unknown_reads{},inventory_unknown_longest_ms{},foreign_reason{};
 };
 static_assert(std::is_trivially_copyable_v<lg_style::GlassStyle>);
 struct Command { uint64_t revision{},retry{}; bool enabled{},consent{},stop{}; unsigned fps{}; };

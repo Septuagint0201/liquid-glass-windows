@@ -16,6 +16,21 @@ function Enter-LgDiagnosticsConnection {
         throw
     }
 }
+# 0.3.1 (2026-12-20): deletes the pending markers of Explorer instances that no longer exist. A marker is named for
+# the session, PID and start time of the Explorer it guarded (run.ps1's identity), so one whose PID is gone, or is now
+# a process that started at another time, can never refer to a live Explorer: it only fills %TEMP%. A marker of a live
+# Explorer, one whose process cannot be read, and any other name are left. Returns the names deleted.
+function Remove-LgStaleDiagnosticsMarkers {
+    param([string]$Directory=[IO.Path]::GetTempPath())
+    foreach ($file in @(Get-ChildItem -LiteralPath $Directory -Filter 'LiquidGlassDiagnostics-*.pending' -File -ErrorAction SilentlyContinue)) {
+        $m = [regex]::Match($file.Name, '^LiquidGlassDiagnostics-(\d{1,5})-(\d{1,10})-(\d{1,20})\.pending$')
+        if (!$m.Success) { continue }
+        $process = Get-Process -Id ([long]$m.Groups[2].Value) -ErrorAction SilentlyContinue
+        $gone = !$process
+        if (!$gone) { try { $gone = $process.StartTime.ToUniversalTime().Ticks -ne [long]$m.Groups[3].Value } catch { $gone = $false } }
+        if ($gone) { try { Remove-Item -LiteralPath $file.FullName -ErrorAction Stop; $file.Name } catch { } }
+    }
+}
 function Start-LgDiagnosticsConnection {
     param([Parameter(Mandatory)]$Lease)
     # Persist before Initialize: its success may precede asynchronous TAP loading.

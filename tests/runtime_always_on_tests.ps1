@@ -120,4 +120,23 @@ foreach($case in @(@{StopRequestPath='C:\nowhere\stop.request'},@{Unbounded=$tru
     try{ & $run @case | Out-Null }catch{ $threw=$_.Exception.Message -eq 'StopRequestPath must be absolute and is for unbounded sessions' }
     Check $threw "a stop request path with $($case.Keys -join ', ') is refused before admission"
 }
+# ---- 0.3.1: pending markers of Explorer instances that no longer exist (connection-lease.ps1)
+. (Join-Path $runtime 'connection-lease.ps1')
+$markers=Join-Path ([IO.Path]::GetTempPath()) "lg-markers-$PID"; New-Item -ItemType Directory -Force $markers | Out-Null
+try {
+    $me=Get-Process -Id $PID; $ticks=$me.StartTime.ToUniversalTime().Ticks
+    $live="LiquidGlassDiagnostics-$($me.SessionId)-$PID-$ticks.pending"
+    $other="LiquidGlassDiagnostics-$($me.SessionId)-$PID-$($ticks+10000000).pending"
+    $gone=$null
+    foreach($candidate in 4000000,4000004,4000008){ if(!(Get-Process -Id $candidate -ErrorAction SilentlyContinue)){ $gone="LiquidGlassDiagnostics-1-$candidate-$ticks.pending"; break } }
+    $foreign='LiquidGlassDiagnostics-canary-1.pending'
+    foreach($name in $live,$other,$gone,$foreign){ Set-Content -LiteralPath (Join-Path $markers $name) '' }
+    $removed=@(Remove-LgStaleDiagnosticsMarkers -Directory $markers)
+    Check (Test-Path -LiteralPath (Join-Path $markers $live)) "a live process's marker is kept"
+    Check (!(Test-Path -LiteralPath (Join-Path $markers $other))) 'a marker whose PID now belongs to a process started at another time is deleted'
+    Check (!(Test-Path -LiteralPath (Join-Path $markers $gone))) 'a marker whose process is gone is deleted'
+    Check (Test-Path -LiteralPath (Join-Path $markers $foreign)) 'a marker of another identity form is left'
+    Check ($removed.Count -eq 2 -and $removed -contains $gone -and $removed -contains $other) 'the deleted names are returned'
+    Check (@(Remove-LgStaleDiagnosticsMarkers -Directory $markers).Count -eq 0) 'a second pass deletes nothing'
+} finally { Remove-Item -LiteralPath $markers -Recurse -Force -ErrorAction SilentlyContinue }
 "PASS runtime_always_on checks=$script:checks native_connections=0"

@@ -41,6 +41,12 @@ inline constexpr DWORD k_call_ms=2000;   // a session is made and started in 15 
 inline constexpr HRESULT k_hung=MAKE_HRESULT(SEVERITY_ERROR,FACILITY_ITF,0x4C47);
 inline std::atomic<int> hung_calls{0};
 inline std::atomic<unsigned> hung_events{0},answered_again{0};
+// The service's process ended under this one (RPC server unavailable, call failed, disconnected, died): calls that fail
+// so are named "the capture service was restarted" (call, below).
+inline std::atomic<unsigned> restarted_events{0};
+inline bool restarted_code(HRESULT hr) noexcept {
+    return hr==HRESULT(0x800706BA) || hr==HRESULT(0x800706BE) || hr==HRESULT(0x80010108) || hr==HRESULT(0x80010012);
+}
 
 // The release thread: jobs run in order, and the objects a job holds are let go on this thread when it ends.
 namespace release_detail {
@@ -142,7 +148,17 @@ template<class F> auto call(wchar_t const* what,F fn) -> std::invoke_result_t<F&
         OutputDebugStringW(L"LiquidGlass capture service did not answer in 2 s\n");
         throw winrt::hresult_error(k_hung,std::wstring(L"the capture service did not answer in 2 s (")+what+L")");
     }
-    if(s->error) std::rethrow_exception(s->error);
+    if(s->error) {
+        // Named for the keeper's log and the panel (0.3.1, S6c): on this PC (23H2) on 2026-12-21, after the hung
+        // service's process was ended and Windows started it again, every capture call in that Explorer failed with
+        // 0x800706BA until Explorer restarted. On 26H2 the same process recovered by itself.
+        try { std::rethrow_exception(s->error); }
+        catch(winrt::hresult_error const& e) {
+            if(restarted_code(e.code())) { ++restarted_events;
+                throw winrt::hresult_error(e.code(),std::wstring(L"the capture service was restarted and this process cannot reach the new one (")+what+L")"); }
+            throw;
+        }
+    }
     if constexpr(!std::is_void_v<R>) return std::move(*s->value);
 }
 

@@ -6,6 +6,46 @@ follow Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
+The glass comes back by itself after a DWM restart.
+
+### Changed
+
+- Notification Center: each notification's plate has a rounder corner, 20 DIP (was 8), at most 0.4 of its height so a
+  one-line notification stays a card and does not become a pill.
+
+### Fixed
+
+- The DWM part took a File Explorer window on Mica Alt for one whose Acrylic it could not see, and called itself
+  blind a few seconds after File Explorer opened; the backdrop helper then gave every window's title bar back. This
+  happened on 24H2 and later (where File Explorer windows stay on Mica Alt) and with a File Explorer window in a
+  separate Explorer process. Only windows whose backdrop is Acrylic count now.
+- The DWM part now attaches again when DWM restarts within a session (on Windows' record that DWM exited or registered
+  its session port again), not only at the next sign-in. A DWM restart it counts as its own crash still keeps it out
+  until "Allow it again". The task is made when the DWM part is installed, so an update needs the install run again
+  (the panel's Set up page). Coming back after Windows runs out of memory was not seen end to end: on the test VM
+  Windows never started DWM again.
+- When Windows' capture service was restarted and Explorer could not reach the new one (seen on 23H2), the glass stayed
+  off with the reason "runtime activation incomplete". The real reason now reaches the logs, and the panel says the
+  glass comes back when Explorer restarts or at the next sign-in.
+- Notification Center: when the list reused a notification's container (Clear all, a dismissed notification), its
+  plate showed Windows' own 4 DIP corner until the glass next walked the panel. The plates now keep the glass's corner
+  on every frame while the panel shows.
+- The taskbar glass came back only after a sign-out when Windows briefly ran out of memory. Every 500 ms the taskbar
+  runtime lists Explorer's modules to see whether another XAML diagnostics tool has loaded (TranslucentTB, a Windhawk
+  taskbar mod). A list that could not be read counted as such a tool, so the session ended and refused to reconnect to
+  that Explorer. Now an unreadable list ends the session only after 30 s, and a session that has already released its
+  diagnostics ends clean, so the keeper's next session starts. A tool that is really there still stops the glass.
+- The DWM part counted a DWM exit for want of memory, or for a lost or reset graphics device, as a crash of its
+  own, and refused to attach again until "Allow it again". It now reads why DWM ended from Windows' own record (the
+  Application log's Dwminit event) and counts only other exits.
+- Right after Windows starts, Explorer can load the taskbar's view minutes after the taskbar appears. The glass
+  started, found the view missing, and waited longer and longer between tries. It now waits for the view, up to three
+  minutes per try.
+- A connection whose cleanup was not confirmed leaves a marker file in `%TEMP%` that refuses reconnection to its
+  Explorer. Markers of Explorer instances that no longer run stayed there; they are now deleted.
+
 ## [0.3.0] - 2026-12-20
 
 The first release after the 0.2 source previews.

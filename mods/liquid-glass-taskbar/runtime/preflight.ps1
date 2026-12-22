@@ -10,8 +10,12 @@
 # family checks the structure it needs as it starts, and keeps the native look (a fault) where that is not there.
 # The native admission (admission.hpp) makes the same checks again inside the session host.
 # -AdmissionProbe (a VM test build, marked admission-probe.txt): any Windows build, modules not required.
+# 0.3.1 (2026-12-20): an Explorer that has not loaded the taskbar's modules yet (found 0) is waited for, up to
+# -WaitSeconds (180), checking every 2 s. Test VMs loaded Taskbar.View.dll three to six minutes after boot, and before,
+# each such session ended at once and the keeper's growing delays kept the glass off for minutes more. A stop request
+# (-StopRequestPath) or an Explorer that exits ends the wait. Two copies of a module still refuse at once.
 [CmdletBinding()]
-param([switch]$AdmissionProbe)
+param([switch]$AdmissionProbe,[string]$StopRequestPath,[ValidateRange(0,600)][int]$WaitSeconds=180)
 $ErrorActionPreference='Stop'
 $projectRoot=(Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $runId=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
@@ -30,13 +34,22 @@ if(!$AdmissionProbe -and !$supported.ContainsKey($build)){ throw "Windows build 
 . (Join-Path $PSScriptRoot '../taskbar_shell.ps1')
 $shellProcess=Get-LgTaskbarShellProcess
 $originalStart=$shellProcess.StartTime
-$modules=@($shellProcess.Modules)
+$names='Taskbar.dll','Taskbar.View.dll','Windows.UI.Xaml.dll'
+$waited=[Diagnostics.Stopwatch]::StartNew()
+while($true){
+    $shellProcess.Refresh(); $modules=@($shellProcess.Modules)
+    $missing=@($names | Where-Object { $n=$_; @($modules | Where-Object ModuleName -eq $n).Count -eq 0 })
+    if($AdmissionProbe -or !$missing.Count -or $waited.Elapsed.TotalSeconds -ge $WaitSeconds -or $shellProcess.HasExited){ break }
+    if($StopRequestPath -and (Test-Path -LiteralPath $StopRequestPath)){ break }
+    Start-Sleep -Seconds 2
+}
+$waitedSeconds=[int]$waited.Elapsed.TotalSeconds
 $found=[ordered]@{}
-foreach($name in 'Taskbar.dll','Taskbar.View.dll','Windows.UI.Xaml.dll'){
+foreach($name in $names){
     $matching=@($modules | Where-Object ModuleName -eq $name)
     if($matching.Count -ne 1){
         if($AdmissionProbe){ $found[$name]="not loaded ($($matching.Count))"; continue }
-        throw "The taskbar's $name is not loaded once (found $($matching.Count)); no diagnostic connection made."
+        throw "The taskbar's $name is not loaded once (found $($matching.Count)$(if($waitedSeconds -ge 2){", after waiting $waitedSeconds s"})); no diagnostic connection made."
     }
     $hash=(Get-FileHash -LiteralPath $matching[0].FileName -Algorithm SHA256).Hash
     $known=$validated[$build]
@@ -45,6 +58,7 @@ foreach($name in 'Taskbar.dll','Taskbar.View.dll','Windows.UI.Xaml.dll'){
 $knownConsumers=@($modules | Where-Object { $_.ModuleName -eq 'ExplorerTAP.dll' -or $_.FileName -match 'Windhawk.*Mods' })
 # No DLL build/load, diagnostics connection, settings write or desktop mutation.
 $admission=[ordered]@{ shell_pid=$shellProcess.Id; shell_start=$originalStart.ToUniversalTime().ToString('o');
+    modules_waited_seconds=$waitedSeconds;
     os="$build.$($version.UBR)"; os_name=$(if($supported.ContainsKey($build)){$supported[$build]}else{'not adapted'}); admission_probe=[bool]$AdmissionProbe;
     modules=$found; known_consumer_count=$knownConsumers.Count;
     status=$(if ($knownConsumers.Count) { 'BLOCKED_KNOWN_CONSUMER' } else { 'NO_KNOWN_CONSUMER_NOT_EXCLUSIVITY_PROOF' });

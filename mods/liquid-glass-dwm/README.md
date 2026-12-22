@@ -12,7 +12,7 @@ off unless installed with `-AllowDwmFakeGlass`.
 | `adapter/adapter.cpp` | `lg_dwm_adapter.dll`, loaded into `dwm.exe`. Checks every pinned byte, then hooks DWM's effect drawing. |
 | `adapter/launcher.cpp` | `lg_dwm_launcher.exe` (elevated): checks the files' SHA-256, attaches, detaches, keeps the crash record. |
 | `adapter/backdrop_helper.cpp` | `lg_backdrop_helper.exe`: asks DWM for Acrylic on the windows the rules take, and gives them back. |
-| `adapter/dwm_startup.ps1` | Install, run at sign-in (scheduled task with highest privileges), status and removal. |
+| `adapter/dwm_startup.ps1` | Install, run at sign-in and after a DWM restart (scheduled task with highest privileges), status and removal. |
 | `adapter/pins_table.hpp` | The generated pins: every published build of `dwmcore.dll`, `udwm.dll` and `wuceffects.dll` the pin tool reads cleanly. |
 | `pins/` | The pin tool and its pipeline (see below). |
 

@@ -68,6 +68,13 @@ try {
     Check (!(Test-Path -LiteralPath $link) -and !(Test-Path -LiteralPath $state)) 'a refused install writes nothing'
     $threw=$false; try{ & $script -Action install -RuntimeDirectory (Join-Path $root 'nobuild') @common @consent | Out-Null }catch{ $threw=$true }
     Check $threw 'install without a build is refused'
+    # 0.3.1: VM test builds are never installed (build.ps1 -AdmissionProbe, -InventoryFaultTest).
+    foreach($marker in 'admission-probe.txt','inventory-fault-test.txt'){
+        Set-Content -LiteralPath (Join-Path $build $marker) 'test build'
+        $threw=$false; try{ & $script -Action install -RuntimeDirectory $build @common @consent | Out-Null }catch{ $threw=$_.Exception.Message -like '*is never installed*' }
+        Remove-Item -LiteralPath (Join-Path $build $marker)
+        Check ($threw -and !(Test-Path -LiteralPath $link)) "a build marked $marker is refused and nothing is written"
+    }
     Check ((& $script -Action status @common)[1] -eq 'consent: none saved') 'status before install'
     Check ((& $script -Action status @common) -contains '  switch: (test stub)') 'status reads the stub dwm_startup.ps1, never the real one'
     & $script -Action launch @common -DryRun | Out-Null

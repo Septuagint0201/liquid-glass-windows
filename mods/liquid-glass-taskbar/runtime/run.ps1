@@ -111,7 +111,7 @@ if($RequireFullDuration -and (!$RequireSteadyProgress -or $Mode -ne 'review' -or
 # A VM test build that skips the Windows pins (build.ps1 -AdmissionProbe) has the preflight skip them too.
 $probe=[bool]($RuntimeDirectory -and (Test-Path -LiteralPath (Join-Path $RuntimeDirectory 'admission-probe.txt')))
 # The Windows build, module and known-consumer audit (preflight.ps1; it was experiments/native-canary's). Read-only.
-$audit=@(& (Join-Path $PSScriptRoot 'preflight.ps1') -AdmissionProbe:$probe)
+$audit=@(& (Join-Path $PSScriptRoot 'preflight.ps1') -AdmissionProbe:$probe -StopRequestPath $StopRequestPath)
 $evidence=($audit | Where-Object {$_ -is [string] -and $_.StartsWith('Evidence: ')} | Select-Object -Last 1) -replace '^Evidence: ',''
 if(!$evidence){throw 'No admission evidence; no runtime connection made'}
 $admission=Get-Content -Raw -LiteralPath (Join-Path $evidence 'admission.json') | ConvertFrom-Json
@@ -167,6 +167,8 @@ function Read-LgToggleStatus {
 # Every operation after successful acquisition is protected by the finalizer.
 if(& $stopRequested){'STOPPED before attaching: a stop was requested'; return}
 $stopAsked=$null; $taken=$false
+$stale=@(Remove-LgStaleDiagnosticsMarkers)
+if($stale.Count){"Removed $($stale.Count) connection marker(s) of Explorer instances that no longer exist"}
 $lease=Enter-LgDiagnosticsConnection -Identity ("$($shell.SessionId)-$($shell.Id)-$($shell.StartTime.ToUniversalTime().Ticks)")
 try {
     Start-LgDiagnosticsConnection $lease
@@ -336,6 +338,13 @@ try {
     }
     if($text -match 'session_finished cleanup=1 unsubscribed=1'){Complete-LgDiagnosticsConnection $lease}
     else {throw 'Runtime cleanup is unconfirmed; retained connection marker blocks reattachment'}
+    # 0.3.1 (inventory_watch.hpp): a session with nothing left to unsubscribe ends clean even when it stopped for a
+    # foreign tool; say why, so that the keeper records it as an early end with its reason.
+    switch([regex]::Match($text,'(?m)^session_inventory .*foreign_reason=(\d)').Groups[1].Value){
+        '1' {throw 'Another XAML diagnostics tool loaded into Explorer; the session ended, cleanup acknowledged'}
+        '2' {throw "Explorer's module list could not be read for 30 s (Windows short of memory?); the session ended, cleanup acknowledged"}
+        '3' {throw 'The diagnostics site was detached by someone else; the session ended, cleanup acknowledged'}
+    }
     if($Mode -ne 'owner-loss' -and $process.ExitCode -ne 0){Get-Content $errorLog; throw 'Runtime reported a fault; inspect evidence'}
     if($stopAsked){Get-Content $log; 'STOPPED on request; cleanup acknowledged'; return}
     $final=[regex]::Match($text,'session_finished cleanup=1 unsubscribed=1 presents=(\d+) debug_issues=0 error=0')

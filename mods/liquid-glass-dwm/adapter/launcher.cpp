@@ -14,11 +14,13 @@
 #include <bcrypt.h>
 #include <sddl.h>
 #include <tlhelp32.h>
+#include <winevt.h>
 #include <cstdio>
 #include <cwchar>
 #include <string>
 #include <vector>
 #include "pins_table.hpp"
+#include "dwm_exit.hpp"
 
 namespace {
 
@@ -33,6 +35,8 @@ struct State {
     // Before, sign-outs were counted as DWM restarts with the adapter in. 0: not recorded (older state).
     DWORD attached_session = 0;
     unsigned long long attached_boot = 0;   // Windows' boot time, in seconds since 1601 (UTC)
+    // When the adapter went in (0.3.1, 2026-12-20), as a FILETIME (UTC): the DWM exit recorded after it is that DWM's.
+    unsigned long long attached_at = 0;
 };
 
 unsigned long long boot_time() {
@@ -62,6 +66,7 @@ State read_state() {
         else if (!wcscmp(line, L"dll")) s.dll = v;
         else if (!wcscmp(line, L"attached_session")) s.attached_session = wcstoul(v, nullptr, 10);
         else if (!wcscmp(line, L"attached_boot")) s.attached_boot = wcstoull(v, nullptr, 10);
+        else if (!wcscmp(line, L"attached_at")) s.attached_at = wcstoull(v, nullptr, 10);
     }
     fclose(f);
     return s;
@@ -72,8 +77,8 @@ bool write_state(const State& s) {
     std::wstring tmp = data(L"state.txt.tmp");
     FILE* f = _wfopen(tmp.c_str(), L"w, ccs=UTF-8");
     if (!f) return false;
-    const int n = fwprintf(f, L"attached_pid=%lu\ncrashes=%lu\ncrash_pending=%d\ndll=%ls\nattached_session=%lu\nattached_boot=%llu\n", s.attached_pid, s.crashes,
-                           s.crash_pending ? 1 : 0, s.dll.c_str(), s.attached_session, s.attached_boot);
+    const int n = fwprintf(f, L"attached_pid=%lu\ncrashes=%lu\ncrash_pending=%d\ndll=%ls\nattached_session=%lu\nattached_boot=%llu\nattached_at=%llu\n", s.attached_pid, s.crashes,
+                           s.crash_pending ? 1 : 0, s.dll.c_str(), s.attached_session, s.attached_boot, s.attached_at);
     const bool written = n > 0 && fflush(f) == 0;
     if (fclose(f) != 0 || !written) { DeleteFileW(tmp.c_str()); return false; }
     return MoveFileExW(tmp.c_str(), data(L"state.txt").c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
@@ -295,7 +300,52 @@ std::string log_since(long long offset) {
     return s;
 }
 
-// A restart of DWM while the adapter was in (the recorded pid is gone without a detach) is a crash.
+unsigned long long now_filetime() {
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    return (static_cast<unsigned long long>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+// The Application log's events of one provider (and event id, if not 0) since a FILETIME, each as its XML; at most
+// `limit`, oldest first. Empty when the log cannot be read.
+std::vector<std::wstring> events_since(const wchar_t* provider, unsigned id, unsigned long long since, unsigned limit) {
+    std::vector<std::wstring> out;
+    FILETIME ft{static_cast<DWORD>(since), static_cast<DWORD>(since >> 32)}; SYSTEMTIME st{};
+    if (!FileTimeToSystemTime(&ft, &st)) return out;
+    wchar_t query[320];
+    swprintf(query, 320, L"*[System[Provider[@Name='%ls']%ls%ls and TimeCreated[@SystemTime>='%04u-%02u-%02uT%02u:%02u:%02u.%03uZ']]]",
+             provider, id ? L" and EventID=" : L"", id ? std::to_wstring(id).c_str() : L"",
+             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    EVT_HANDLE q = EvtQuery(nullptr, L"Application", query, EvtQueryChannelPath | EvtQueryForwardDirection);
+    if (!q) return out;
+    while (out.size() < limit) {
+        EVT_HANDLE ev = nullptr; DWORD got = 0;
+        if (!EvtNext(q, 1, &ev, 2000, 0, &got) || !got) break;
+        DWORD used = 0, count = 0;
+        EvtRender(nullptr, ev, EvtRenderEventXml, 0, nullptr, &used, &count);
+        std::wstring xml(used / sizeof(wchar_t) + 1, L'\0');
+        if (EvtRender(nullptr, ev, EvtRenderEventXml, static_cast<DWORD>(xml.size() * sizeof(wchar_t)), xml.data(), &used, &count))
+            out.push_back(xml.c_str());
+        EvtClose(ev);
+    }
+    EvtClose(q);
+    return out;
+}
+
+// Why the DWM the adapter was in ended (0.3.1, dwm_exit.hpp): the first Dwminit exit recorded after the attach, and
+// whether an application error since then names the adapter in dwm.exe.
+struct DwmExit { bool recorded = false; std::uint32_t code = 0; lg_dwm::ExitCause cause = lg_dwm::ExitCause::unknown; bool adapter_fault = false; };
+DwmExit dwm_exit_since(unsigned long long attached_at) {
+    DwmExit r;
+    if (!attached_at) return r;
+    for (const auto& xml : events_since(L"Dwminit", 0, attached_at, 1))
+        if (lg_dwm::parse_code(lg_dwm::first_data(xml), r.code)) { r.recorded = true; r.cause = lg_dwm::exit_cause(r.code); }
+    for (const auto& xml : events_since(L"Application Error", 1000, attached_at, 50))
+        if (lg_dwm::adapter_fault(xml)) r.adapter_fault = true;
+    return r;
+}
+
+// A restart of DWM while the adapter was in (the recorded pid is gone without a detach) is a crash, unless Windows
+// recorded that DWM ended for want of memory or a lost graphics device and no fault names the adapter (0.3.1).
 // Only a DWM that is gone (or whose pid is now another program's) counts; one that cannot be told is an error, with
 // nothing recorded.
 int check_crash(State& s, DWORD dwm) {
@@ -315,9 +365,19 @@ int check_crash(State& s, DWORD dwm) {
             s.attached_pid = 0; s.attached_session = 0; s.attached_boot = 0;
             if (!write_state(s)) { say(L"error: the record could not be written (%lu); nothing changed", GetLastError()); return 2; }
         } else {
-            ++s.crashes; s.crash_pending = true; s.attached_pid = 0;
-            if (!write_state(s)) { say(L"error: a DWM restart was seen but could not be recorded (%lu); refused", GetLastError()); return 2; }
-            say(L"DWM restarted while the adapter was in (restart %lu of 2 allowed)", s.crashes);
+            const DwmExit why = dwm_exit_since(s.attached_at);
+            wchar_t code[64] = L"no exit recorded";
+            if (why.recorded) swprintf(code, 64, L"exit code 0x%08lX", static_cast<unsigned long>(why.code));
+            if (!lg_dwm::counted(why.recorded, why.cause, why.adapter_fault)) {
+                say(L"the DWM the adapter was in ended (%ls: %ls), not by the adapter: not counted", code, lg_dwm::cause_text(why.cause));
+                s.attached_pid = 0; s.attached_session = 0; s.attached_boot = 0; s.attached_at = 0;
+                if (!write_state(s)) { say(L"error: the record could not be written (%lu); nothing changed", GetLastError()); return 2; }
+            } else {
+                ++s.crashes; s.crash_pending = true; s.attached_pid = 0;
+                if (!write_state(s)) { say(L"error: a DWM restart was seen but could not be recorded (%lu); refused", GetLastError()); return 2; }
+                say(L"DWM restarted while the adapter was in (%ls%ls; restart %lu of 2 allowed)", code,
+                    why.adapter_fault ? L", a fault in the adapter" : L"", s.crashes);
+            }
         }
     }
     if (s.crash_pending) { say(L"refused: a DWM restart with the adapter in was seen; run clear-crash to allow attaching again"); return 1; }
@@ -360,7 +420,7 @@ int attach(const wchar_t* dll_arg) {
     long long offset = log_size();
     int result = 2;
     bool keep_remote = false;   // the load may still read the path (code review D2): never freed under it
-    s.attached_pid = dwm; s.dll = copy; s.attached_session = session; s.attached_boot = boot_time();
+    s.attached_pid = dwm; s.dll = copy; s.attached_session = session; s.attached_boot = boot_time(); s.attached_at = now_filetime();
     if (!write_state(s)) { say(L"error: the attach could not be recorded in %ls (%lu); nothing loaded", data(L"state.txt").c_str(), GetLastError()); }
     else if (remote && WriteProcessMemory(p, remote, copy.c_str(), bytes, nullptr)) {
         auto load = reinterpret_cast<LPTHREAD_START_ROUTINE>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW"));

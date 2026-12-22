@@ -337,6 +337,9 @@ static State read_state() {
         else if(s.refused) problem=first_family(s.refused)+lg_text::refused;
         for(auto const& [name,phase]:s.shell_hosts) if(problem.empty() && phase==L"native") problem=name+lg_text::shell_gave_up;
         if(problem.empty() && s.dwm_installed && s.dwm_on && s.dwm_in && s.dwm_blind) problem=lg_text::dwm_blind;
+        // 0.3.1 (S6c): the keeper's last session ended because this Explorer cannot reach the restarted capture
+        // service (capture_guard.hpp names it); the keeper keeps trying, in case the service comes back to it.
+        if(problem.empty() && s.phase==L"waiting" && s.reason.find(L"capture service was restarted")!=std::wstring::npos) problem=lg_text::capture_restarted;
         if(!problem.empty()) { s.icon=IconState::attention; s.tip=std::wstring(lg_text::tip_attention)+problem; }
         else if(starting) { s.icon=IconState::starting; s.tip=lg_text::tip_starting; }
         else { s.icon=IconState::on; s.tip=lg_text::tip_on; }

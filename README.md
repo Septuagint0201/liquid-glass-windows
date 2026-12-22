@@ -3,7 +3,7 @@
 Real-time liquid glass on Windows 11's own shell: a refractive, blurred, light-catching glass that shows what is
 really behind it, drawn on the GPU (C++23, Direct3D 11, DirectComposition, HLSL).
 
-> **Status: `0.3.0` (2026-12-20), the first release after the 0.2 source previews.** It is in daily use on its
+> **Status: `0.3.1` (2026-12-22), a fix release: the glass comes back after a DWM restart.** It is in daily use on its
 > author's PC, but it changes how Windows draws its shell from inside Windows' own processes. Read
 > [DISCLOSURE.md](DISCLOSURE.md) before you run it, and [Known issues](#known-issues) below.
 
@@ -34,7 +34,7 @@ machine ran are included (see [DISCLOSURE.md](DISCLOSURE.md)). Windows 10 and AR
 Download the release zip, check it ([Checking a download](#checking-a-download)), extract it to a folder of your own
 (for example `%LOCALAPPDATA%\Programs\LiquidGlass`) and run `lg_panel.exe` there. Its Set up page shows each consent
 in [DISCLOSURE.md](DISCLOSURE.md)'s words and installs what you tick: the glass then starts at each sign-in with the
-panel, and the Start menu gets a "Liquid Glass" entry (the DWM part adds an elevated sign-in task and asks for
+panel, and the Start menu gets a "Liquid Glass" entry (the DWM part adds an elevated task and asks for
 administrator rights once). `INSTALL.md` in the zip also gives the same steps as command lines, for scripted
 installs.
 
@@ -58,7 +58,7 @@ From 0.3.0 each release has these files beside the zip:
 In PowerShell, in the folder with the downloads and a copy of `allowed_signers`:
 
     cmd /c "ssh-keygen -Y verify -f allowed_signers -I liquid-glass-release -n file -s SHA256SUMS.sig < SHA256SUMS"
-    (Get-FileHash liquid-glass-0.3.0.zip).Hash
+    (Get-FileHash liquid-glass-0.3.1.zip).Hash
 
 The first command must print `Good "file" signature for liquid-glass-release` (`ssh-keygen` comes with Windows'
 OpenSSH client). The hash must match the zip's line in `SHA256SUMS`.

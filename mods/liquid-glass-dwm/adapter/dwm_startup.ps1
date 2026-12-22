@@ -246,11 +246,28 @@ function Install-LgDwm {
     $user="$env:USERDOMAIN\$env:USERNAME"
     $taskAction=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $dest 'dwm_startup.ps1')`" -Action run"
     $trigger=New-ScheduledTaskTrigger -AtLogOn -User $user
+    # 0.3.1 (S6): and when DWM starts again within the session. Windows logs "Dwminit" 0 when DWM exits (with its exit
+    # code; 23H2 and 26H2) and, on 23H2, "Desktop Window Manager" 9027 ("registered the session port") when it starts
+    # again (26H2 logged no 9027 at a restart, 2026-12-22); neither at boot or sign-in. Either starts the task; the run
+    # waits for the new DWM to compose. The run attaches only if the launcher allows it: a DWM restart it counts
+    # (anything but Windows ending DWM for want of memory or a lost device) still refuses until clear-crash, and another
+    # DWM mod in the new DWM still refuses. An event from another session finds this session's adapter already in, and a
+    # second event while the task runs is ignored (MultipleInstances IgnoreNew).
+    $eventClass=Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace Root/Microsoft/Windows/TaskScheduler
+    $restart=New-CimInstance -CimClass $eventClass -ClientOnly
+    $restart.Enabled=$true
+    $restart.Subscription='<QueryList><Query Id="0" Path="Application"><Select Path="Application">*[System[Provider[@Name=''Dwminit''] and EventID=0]]</Select><Select Path="Application">*[System[Provider[@Name=''Desktop Window Manager''] and EventID=9027]]</Select></Query></QueryList>'
+    $restart.Delay='PT2S'
+    # The same events again 1 and 5 minutes later (0.3.1): on 26H2 M (2026-12-22) the run started 2 s after DWM's
+    # out-of-memory exit could not start at all (0xC0000142, the guest still out of memory), and the task's
+    # restart-on-failure did not run it again. A later run finds the adapter already in, or attaches if the first could
+    # not; after a counted restart each refuses, and none counts it again.
+    $later=foreach($delay in 'PT1M','PT5M'){ $t=New-CimInstance -CimClass $eventClass -ClientOnly; $t.Enabled=$true; $t.Subscription=$restart.Subscription; $t.Delay=$delay; $t }
     $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
     $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
-    Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Description 'Liquid Glass: attach the DWM fake glass (File Explorer windows) at sign-in' -Force | Out-Null
+    Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger (@($trigger,$restart)+@($later)) -Principal $principal -Settings $settings -Description 'Liquid Glass: attach the DWM fake glass (File Explorer windows) at sign-in, and again after DWM restarts' -Force | Out-Null
     try { Write-DwmLog "installed $dest from $Directory for $user" } catch { Write-Warning "Could not write the install log: $($_.Exception.Message)" }
-    "installed: $dest; task '$taskName' at $user's sign-in, with highest privileges"
+    "installed: $dest; task '$taskName' at $user's sign-in and after a DWM restart, with highest privileges"
 }
 
 # Serialise deployment changes across sign-in sessions.

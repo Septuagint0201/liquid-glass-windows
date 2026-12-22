@@ -260,6 +260,7 @@ class TaskbarSurface final:public lg_session::Surface {
     // A start refused quietly (a monitor in HDR, the capture service not answering): the first tick gives the
     // refusal to the controller, which keeps the native look and tries again (not "activation incomplete").
     HRESULT quiet_code_{}; std::wstring quiet_text_;
+    HRESULT start_code_{}; std::wstring start_text_;   // any other start failure, for the tick's fault (0.3.1)
     std::uint64_t drawn_changes_{}; unsigned drawn_content_{},idle_streak_{}; ULONGLONG redraw_by_{}; long long last_shapes_{};
     ULONGLONG started_{};
 #ifdef LG_RUNTIME_QUIET
@@ -507,9 +508,18 @@ public:
     bool start(Policies& policies) noexcept {
         try { initialize(policies); ready_=true; return true; }
         catch (...) {
-            // The tick reports only "activation incomplete"; keep the real cause in the debug log.
+            // The cause, in the debug log and (0.3.1) in the tick's fault: until 2026-12-21 the tick reported only
+            // "runtime activation incomplete", and an Explorer that could no longer reach the restarted capture service
+            // (0x800706BA) was seen only through a debug-output listener.
             wchar_t text[256]{};
-            if(lg_live::hdr_refusal()) try { throw; } catch (winrt::hresult_error const& e) { quiet_code_=e.code(); try { quiet_text_=std::wstring(e.message()); } catch (...) {} } catch (...) {}
+            const bool quiet=lg_live::hdr_refusal();
+            try { throw; } catch (winrt::hresult_error const& e) {
+                (quiet ? quiet_code_ : start_code_)=e.code(); try { (quiet ? quiet_text_ : start_text_)=std::wstring(e.message()); } catch (...) {}
+                // A start that failed outside the capture guard's calls with the service's process gone is named as
+                // they name it (capture_guard.hpp; the keeper's log and the panel read it).
+                if(!quiet && lg_capture::restarted_code(e.code()) && start_text_.find(L"capture service was restarted")==std::wstring::npos)
+                    try { start_text_=L"the capture service was restarted and this process cannot reach the new one ("+start_text_+L")"; } catch (...) {}
+            } catch (...) { if(!quiet) { start_code_=E_FAIL; try { start_text_=L"an error that is not an HRESULT"; } catch (...) {} } }
             try { throw; }
             catch (winrt::hresult_error const& e) { swprintf_s(text,L"LiquidGlass surface start failed hr=0x%08X reason=%s\n",unsigned(e.code()),e.message().c_str()); }
             catch (...) { swprintf_s(text,L"LiquidGlass surface start failed reason=non-hresult\n"); }
@@ -580,6 +590,7 @@ public:
         lg_census::Scope validate_part(lg_census::tb_validate);
         check_reveal();
         if(!ready_ && quiet_code_) throw winrt::hresult_error(quiet_code_,quiet_text_);
+        if(!ready_ && start_code_) throw winrt::hresult_error(start_code_,L"the surface did not start: "+start_text_);
 #ifdef LG_RUNTIME_QUIET
         lg_live::demand(ready_ && source_ && glass_ && policy_ && !closed_,L"runtime activation incomplete");
 #else

@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <shellapi.h>
 #include "taskbar_environment.hpp"
+#include "inventory_watch.hpp"
 namespace lg_runtime {
 // The admission probe (2026-12-03): a test build for a VM (build.ps1 -AdmissionProbe) that skips the Windows build
 // and module-hash pins, to see what works on another Windows (24H2). Every other check stays. Never installed:
@@ -37,17 +38,29 @@ inline HANDLE module_snapshot(DWORD target) {
         Sleep(50);
     }
 }
-inline bool foreign_consumer_present(DWORD target) {
+// The known diagnostics consumers in a process's modules (inventory_watch.hpp): foreign when one is found, clear when the
+// whole list was read without one, unknown when the list could not be read (a snapshot refused, a walk cut short).
+// The test build (build.ps1 -InventoryFaultTest, never installed) answers unknown while the manual-reset event
+// Local\LiquidGlass.InventoryFault is set, to exercise the watch on a VM.
+inline Inventory consumer_inventory(DWORD target) {
+#ifdef LG_RUNTIME_INVENTORY_FAULT
+    if(HANDLE fault=OpenEventW(SYNCHRONIZE,FALSE,L"Local\\LiquidGlass.InventoryFault")) {
+        const bool set=WaitForSingleObject(fault,0)==WAIT_OBJECT_0; CloseHandle(fault); if(set) return Inventory::unknown; }
+#endif
     HANDLE snapshot=module_snapshot(target);
-    if(snapshot==INVALID_HANDLE_VALUE) return true; // Unknown ownership is unsafe.
-    MODULEENTRY32W entry{}; entry.dwSize=sizeof(entry); bool foreign=!Module32FirstW(snapshot,&entry);
-    if(!foreign) do {
+    if(snapshot==INVALID_HANDLE_VALUE) return Inventory::unknown;
+    MODULEENTRY32W entry{}; entry.dwSize=sizeof(entry);
+    if(!Module32FirstW(snapshot,&entry)) { CloseHandle(snapshot); return Inventory::unknown; }
+    Inventory result=Inventory::clear;
+    do {
         const auto name=lower(entry.szModule),path=lower(entry.szExePath);
-        if(name==L"explorertap.dll" || (path.find(L"windhawk")!=std::wstring::npos && path.find(L"mods")!=std::wstring::npos)) {foreign=true;break;}
+        if(name==L"explorertap.dll" || (path.find(L"windhawk")!=std::wstring::npos && path.find(L"mods")!=std::wstring::npos)) {result=Inventory::foreign;break;}
     } while(Module32NextW(snapshot,&entry));
-    if(!foreign && GetLastError()!=ERROR_NO_MORE_FILES) foreign=true;
-    CloseHandle(snapshot); return foreign;
+    if(result==Inventory::clear && GetLastError()!=ERROR_NO_MORE_FILES) result=Inventory::unknown;
+    CloseHandle(snapshot); return result;
 }
+// Admission, before any connection: unknown ownership is unsafe, so only a clear list admits.
+inline bool foreign_consumer_present(DWORD target) { return consumer_inventory(target)!=Inventory::clear; }
 inline void admit_runtime_image(DWORD target,std::filesystem::path const& candidate,
     std::wstring_view module_name=L"taskbar_runtime.dll") {
     if(!candidate.is_absolute() || lower(candidate.filename().wstring())!=module_name)
