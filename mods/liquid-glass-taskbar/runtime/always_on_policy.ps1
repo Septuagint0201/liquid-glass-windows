@@ -31,14 +31,62 @@ function Get-LgAlwaysOnEnd {
     [pscustomobject]@{stop=$false;paused=$false;reason='session ended without a result'}
 }
 
+# What the desktop looks like now: the primary display's size, the virtual desktop and the number of displays, as text.
+# Empty when it cannot be read. The numbers are only compared with each other.
+function Get-LgDisplaySignature {
+    try {
+        if(!('LgAlwaysOn.Metrics' -as [type])){
+            Add-Type -Namespace LgAlwaysOn -Name Metrics -MemberDefinition '[DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);'
+        }
+        # SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_CMONITORS
+        (@(0,1,76,77,78,79,80) | ForEach-Object { [LgAlwaysOn.Metrics]::GetSystemMetrics($_) }) -join ','
+    } catch { '' }
+}
+
+# Whether a display change ended the session (2026-12-23). The session cannot outlive one: its capture and its taskbar
+# belong to the old geometry. That is not a fault of the glass, so it is not an early end. Either the runtime said so
+# (its capture saw the monitor's rectangle change), or a rebind or a failure came with a different desktop after the
+# session than before it. An Explorer exit counts as before, whatever the desktop did.
+function Test-LgDisplayEnd {
+    param([string]$Reason,[string]$Before,[string]$After)
+    if($Reason -match '^rebind after a fault: .*monitor geometry changed'){return $true}
+    [bool]($Before -and $After -and $Before -ne $After -and $Reason -match '^(rebind|failed: )')
+}
+
 # What follows a session that ended without a stop. A session that lasted HealthySeconds puts the
 # count of early ends back to zero. The delay before the next session is Delays[early ends so far];
 # when the early ends have used all the delays the keeper gives up.
+# A session ended by a display change (Display) leaves the early ends alone and never makes the keeper give up. The next
+# one starts after the first delay; from the seventh in a row the second, from the thirteenth the third, so a display
+# that keeps switching does not restart the glass every few seconds.
 function Get-LgAlwaysOnRetry {
-    param([int]$EarlyEnds,[double]$LivedSeconds,[int]$HealthySeconds,[int[]]$Delays)
-    if($LivedSeconds -ge $HealthySeconds){$EarlyEnds=0}
-    if($EarlyEnds -ge $Delays.Count){return [pscustomobject]@{give_up=$true;early_ends=$EarlyEnds;delay=0}}
-    [pscustomobject]@{give_up=$false;early_ends=$EarlyEnds+1;delay=$Delays[$EarlyEnds]}
+    param([int]$EarlyEnds,[double]$LivedSeconds,[int]$HealthySeconds,[int[]]$Delays,[bool]$Display=$false,[int]$DisplayEnds=0)
+    if($LivedSeconds -ge $HealthySeconds){$EarlyEnds=0; $DisplayEnds=0}
+    if($Display){
+        $step=[math]::Min([math]::Min([math]::Floor($DisplayEnds/6),2),$Delays.Count-1)
+        return [pscustomobject]@{give_up=$false;early_ends=$EarlyEnds;display_ends=$DisplayEnds+1;delay=$Delays[$step]}
+    }
+    if($EarlyEnds -ge $Delays.Count){return [pscustomobject]@{give_up=$true;early_ends=$EarlyEnds;display_ends=$DisplayEnds;delay=0}}
+    [pscustomobject]@{give_up=$false;early_ends=$EarlyEnds+1;display_ends=$DisplayEnds;delay=$Delays[$EarlyEnds]}
+}
+
+# The wait before the next session, one step a second. Stop and Signature are script blocks: whether a stop was asked,
+# and the desktop now. A display change during the wait starts it again at Settle seconds, so a session starts only once
+# the desktop has kept still, and a long wait does not outlast the change that may have ended its cause.
+# Returns 'stop', 'changed' (the display changed) or 'elapsed'.
+function Wait-LgAlwaysOnRetry {
+    param([int]$Seconds,[int]$Settle,[string]$Display,[scriptblock]$Stop,[scriptblock]$Signature,[scriptblock]$Step={Start-Sleep -Seconds 1})
+    $result='elapsed'; $left=$Seconds
+    while($left -gt 0){
+        if(& $Stop){return 'stop'}
+        & $Step
+        --$left
+        $now=[string](& $Signature)
+        if($now -and $Display -and $now -ne $Display){$result='changed'; $left=$Settle}
+        if($now){$Display=$now}
+    }
+    if(& $Stop){return 'stop'}
+    $result
 }
 
 # The evidence folder a session reported ("... Evidence: <path>"), or nothing.

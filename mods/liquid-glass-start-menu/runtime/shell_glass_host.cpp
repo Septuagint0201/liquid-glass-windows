@@ -891,7 +891,10 @@ int wmain(int argc,wchar_t** argv) {
                     // Within an opening, a card of another size keeps the opening's radius or goes smaller (above).
                     for(int i=0;i<lg_shell::max_islands;++i) if(raw[i].width>0 && card_r[i]>0) {
                         const bool same_size=std::abs(raw[i].width-opening_size[i][0])<0.5F && std::abs(raw[i].height-opening_size[i][1])<0.5F;
-                        if(opening_r[i]<=0 || same_size) { opening_r[i]=card_r[i]; opening_size[i]={raw[i].width,raw[i].height}; continue; }
+                        // The radius in force, not a smaller one just measured: at the same size it does not drop (below).
+                        // Notification Center with a notification in its bottom corner measured 20 while 44 stayed; the
+                        // 20, noted here, was then kept for the shorter panel after Clear all (2026-12-23).
+                        if(opening_r[i]<=0 || same_size) { opening_r[i]=same_size ? std::max(card_r[i],before_r[i]) : card_r[i]; opening_size[i]={raw[i].width,raw[i].height}; continue; }
                         if(card_r[i]<=opening_r[i]+0.01F) continue;
                         const float wanted=card_r[i]; card_r[i]=0; card_g[i]={};
                         for(int k=lg_shell::radius_steps-1;k>=0;--k) {

@@ -2,7 +2,8 @@
 # Keeps one session without a time limit running, in a hidden console. When a session ends
 # without a stop request (a rebind, an Explorer restart, a fault, a refused admission) a new one
 # is started after a delay that grows while sessions keep ending early; when the delays are used
-# up the keeper exits and the taskbar stays native. Nothing here starts by itself: no service,
+# up the keeper exits and the taskbar stays native. A session ended by a display change does not use
+# up a delay (always_on_policy.ps1, Test-LgDisplayEnd). Nothing here starts by itself: no service,
 # scheduled task, registry entry or startup item. Consent is given by the three switches on
 # every start and is not saved.
 [CmdletBinding()]
@@ -129,23 +130,19 @@ function Write-LgKeeper([string]$phase,[string]$reason) {
     if((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -gt $MaxLogBytes){[IO.File]::Move($logPath,(Join-Path $StateDirectory 'log.old.txt'),$true)}
     [IO.File]::AppendAllText($logPath,"$($record.updated) $phase sessions=$($record.sessions) early_ends=$($record.early_ends) $reason$([Environment]::NewLine)",[Text.UTF8Encoding]::new($false))
 }
-# Sleeps in one-second steps so that a stop request ends the wait.
-function Wait-LgKeeper([int]$seconds) {
-    for($i=0;$i -lt $seconds;++$i){ if(Test-Path -LiteralPath $stopPath){return $false}; Start-Sleep -Seconds 1 }
-    !(Test-Path -LiteralPath $stopPath)
-}
 try {
     Remove-Item -LiteralPath $stopPath -ErrorAction SilentlyContinue
     Write-LgKeeper 'starting' "build $RuntimeDirectory"
+    $displayEnds=0
     while($true){
         ++$record.sessions
         Write-LgKeeper 'session' ''
-        $clock=[Diagnostics.Stopwatch]::StartNew(); $output=@(); $failure=$null
+        $clock=[Diagnostics.Stopwatch]::StartNew(); $output=@(); $failure=$null; $display=Get-LgDisplaySignature
         try {
             $output=@(& (Join-Path $PSScriptRoot 'run.ps1') -RuntimeDirectory $RuntimeDirectory -Run -Unbounded -RebindChild -FramesPerSecond $FramesPerSecond `
                 -SessionStatePath $sessionPath -StopRequestPath $stopPath -ExclusiveDiagnosticsOwner -AllowWholeTaskbarCaptureExclusion -AllowNativeBackgroundReplacement)
         } catch { $failure=$_.Exception.Message }
-        $lived=$clock.Elapsed.TotalSeconds
+        $lived=$clock.Elapsed.TotalSeconds; $displayAfter=Get-LgDisplaySignature
         # Ledger entries are run IDs. Only this keeper's marked runs count toward retention.
         $folder=Get-LgAlwaysOnEvidence -Output ($output -join "`n")
         if($folder -and [IO.Path]::IsPathFullyQualified($folder)){
@@ -172,14 +169,19 @@ try {
         $end=Get-LgAlwaysOnEnd -StopRequested (Test-Path -LiteralPath $stopPath) -Failure $failure -Output ($output -join "`n")
         if($end.stop){ Write-LgKeeper 'stopped' "$($end.reason) after $([int]$lived) s"; break }
         # A session the runtime let go of while its host was paused (sleep) is counted as healthy: sleeps are not early ends.
-        $next=Get-LgAlwaysOnRetry -EarlyEnds $record.early_ends -LivedSeconds $(if($end.paused){[math]::Max($lived,$HealthySeconds)}else{$lived}) -HealthySeconds $HealthySeconds -Delays $RetryDelaySeconds
-        $record.early_ends=$next.early_ends
+        $displayEnd=Test-LgDisplayEnd -Reason $end.reason -Before $display -After $displayAfter
+        $before=if($lived -ge $HealthySeconds){0}else{$record.early_ends}
+        $next=Get-LgAlwaysOnRetry -EarlyEnds $record.early_ends -LivedSeconds $(if($end.paused){[math]::Max($lived,$HealthySeconds)}else{$lived}) -HealthySeconds $HealthySeconds -Delays $RetryDelaySeconds -Display $displayEnd -DisplayEnds $displayEnds
+        $record.early_ends=$next.early_ends; $displayEnds=$next.display_ends
         if($next.give_up){
             Write-LgKeeper 'native' "gave up after $($record.early_ends) sessions in a row ended early; last: $($end.reason) after $([int]$lived) s. The taskbar stays native until always-on is started again."
             break
         }
-        Write-LgKeeper 'waiting' "$($end.reason) after $([int]$lived) s; next session in $($next.delay) s"
-        if(!(Wait-LgKeeper $next.delay)){ Write-LgKeeper 'stopped' 'stop requested while waiting'; break }
+        Write-LgKeeper 'waiting' "$($end.reason) after $([int]$lived) s$(if($displayEnd){'; the display changed, not counted'}); next session in $($next.delay) s"
+        $waited=Wait-LgAlwaysOnRetry -Seconds $next.delay -Settle $RetryDelaySeconds[0] -Display $displayAfter -Stop {Test-Path -LiteralPath $stopPath} -Signature {Get-LgDisplaySignature}
+        if($waited -eq 'stop'){ Write-LgKeeper 'stopped' 'stop requested while waiting'; break }
+        # A retry that a display change brought forward does not use up its delay.
+        if($waited -eq 'changed' -and !$displayEnd){ $record.early_ends=$before }
     }
 } catch {
     # 2026-12-10 (the tray panel's S3 checks on the 24H2 VM): once in 50 pauses the keeper ended 3 s into a session with

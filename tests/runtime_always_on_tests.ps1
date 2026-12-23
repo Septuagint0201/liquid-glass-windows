@@ -49,6 +49,36 @@ Check (!$r.give_up -and $r.delay -eq 300 -and $r.early_ends -eq 4) 'just under h
 $r=Get-LgAlwaysOnRetry -EarlyEnds 1 -LivedSeconds 1 -HealthySeconds 600 -Delays @(7)
 Check $r.give_up 'a single delay allows one retry'
 
+# ---- display changes (2026-12-23): not early ends
+$geometry='rebind after a fault: 0 capture monitor geometry changed'
+Check (Test-LgDisplayEnd -Reason $geometry -Before 'a' -After 'a') 'a geometry fault is a display change, also when the mode is back where it was'
+Check (Test-LgDisplayEnd -Reason 'rebind (taskbar set or root changed)' -Before 'a' -After 'b') 'a rebind with another desktop after it is a display change'
+Check (Test-LgDisplayEnd -Reason 'failed: Runtime exited before readiness: x' -Before 'a' -After 'b') 'a start that failed while the desktop changed is a display change'
+Check (!(Test-LgDisplayEnd -Reason 'rebind after a fault: surface lost' -Before 'a' -After 'a')) 'a fault on an unchanged desktop is not'
+Check (!(Test-LgDisplayEnd -Reason 'failed: x' -Before '' -After 'b')) 'an unreadable desktop is not a display change'
+Check (!(Test-LgDisplayEnd -Reason 'Explorer exited' -Before 'a' -After 'b')) 'an Explorer exit counts whatever the desktop did'
+Check ((Get-LgDisplaySignature) -match '^-?\d+(,-?\d+){6}$') 'the desktop can be read'
+$early=2; $shown=0; $seen=@()
+foreach($i in 1..20){ $r=Get-LgAlwaysOnRetry -EarlyEnds $early -LivedSeconds 8 -HealthySeconds 600 -Delays $delays -Display $true -DisplayEnds $shown; Check (!$r.give_up -and $r.early_ends -eq 2) "display change $i neither counts nor gives up"; $seen+=$r.delay; $shown=$r.display_ends }
+Check (($seen -join ',') -eq ((@(5)*6+@(15)*6+@(60)*8) -join ',')) 'many display changes in a row wait longer, up to the third delay'
+$r=Get-LgAlwaysOnRetry -EarlyEnds 2 -LivedSeconds 700 -HealthySeconds 600 -Delays $delays -Display $true -DisplayEnds 13
+Check ($r.delay -eq 5 -and $r.early_ends -eq 0 -and $r.display_ends -eq 1) 'a healthy session puts both counts back'
+$r=Get-LgAlwaysOnRetry -EarlyEnds 1 -LivedSeconds 8 -HealthySeconds 600 -Delays @(7) -Display $true -DisplayEnds 30
+Check (!$r.give_up -and $r.delay -eq 7) 'a single delay serves every display change'
+$r=Get-LgAlwaysOnRetry -EarlyEnds 5 -LivedSeconds 8 -HealthySeconds 600 -Delays $delays -DisplayEnds 3
+Check $r.give_up 'faults still give up after display changes'
+# The wait: the desktop read each second from a list, no real sleep.
+function Wait-Fake([int]$seconds,[string[]]$desktops,[int]$stopAt=-1){
+    $script:tick=0
+    $w=Wait-LgAlwaysOnRetry -Seconds $seconds -Settle 5 -Display 'a' -Stop {$stopAt -ge 0 -and $script:tick -ge $stopAt} -Step {++$script:tick} -Signature {if($script:tick -le $desktops.Count){$desktops[$script:tick-1]}else{$desktops[-1]}}
+    "$w $script:tick"
+}
+Check ((Wait-Fake 5 @('a')) -eq 'elapsed 5') 'a still desktop waits the delay'
+Check ((Wait-Fake 5 @('a','b','a','c')) -eq 'changed 9') 'each change starts the settling again'
+Check ((Wait-Fake 300 @('a','a','b')) -eq 'changed 8') 'a change ends a long wait once the desktop has settled'
+Check ((Wait-Fake 5 @('','a','')) -eq 'elapsed 5') 'an unreadable desktop is no change'
+Check ((Wait-Fake 300 @('a') 3) -eq 'stop 3') 'a stop request ends the wait'
+
 # ---- housekeeping
 Check ((Get-LgAlwaysOnEvidence -Output "x`nRuntime active session=abc; no time limit. Evidence: C:\out\verify\native-canary\20261117-1`ny") -eq 'C:\out\verify\native-canary\20261117-1') 'evidence folder is read from the session line'
 Check ($null -eq (Get-LgAlwaysOnEvidence -Output 'failed before any session')) 'no evidence line, no folder'
@@ -92,6 +122,7 @@ foreach($word in 'schtasks','Register-ScheduledTask','New-Service','sc.exe','Cur
     Check (!$keeper.Contains($word)) "always_on.ps1 must not contain $word"
 }
 Check ($keeper -match '-Unbounded -RebindChild') 'the keeper uses the unbounded session'
+Check ($keeper -match '-Display \$displayEnd -DisplayEnds \$displayEnds') 'the keeper tells the policy about display changes'
 Check ($keeper -match '-StopRequestPath \$stopPath') 'the keeper passes its stop request to the session'
 Check ($keeper -match 'if\(\$end\.paused\)\{\[math\]::Max\(\$lived,\$HealthySeconds\)\}') 'an end while the host was paused counts as a healthy session'
 $runText=Get-Content -Raw -LiteralPath (Join-Path $runtime 'run.ps1')

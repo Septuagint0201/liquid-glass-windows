@@ -3,8 +3,8 @@
 Real-time liquid glass on Windows 11's own shell: a refractive, blurred, light-catching glass that shows what is
 really behind it, drawn on the GPU (C++23, Direct3D 11, DirectComposition, HLSL).
 
-> **Status: `0.3.1` (2026-12-22), a fix release: the glass comes back after a DWM restart.** It is in daily use on its
-> author's PC, but it changes how Windows draws its shell from inside Windows' own processes. Read
+> **Status: `0.3.2` (2026-12-23), a fix release: resolution changes and Notification Center's corners.** It is in
+> daily use on its author's PC, but it changes how Windows draws its shell from inside Windows' own processes. Read
 > [DISCLOSURE.md](DISCLOSURE.md) before you run it, and [Known issues](#known-issues) below.
 
 ## What gets glass
@@ -58,7 +58,7 @@ From 0.3.0 each release has these files beside the zip:
 In PowerShell, in the folder with the downloads and a copy of `allowed_signers`:
 
     cmd /c "ssh-keygen -Y verify -f allowed_signers -I liquid-glass-release -n file -s SHA256SUMS.sig < SHA256SUMS"
-    (Get-FileHash liquid-glass-0.3.1.zip).Hash
+    (Get-FileHash liquid-glass-0.3.2.zip).Hash
 
 The first command must print `Good "file" signature for liquid-glass-release` (`ssh-keygen` comes with Windows'
 OpenSSH client). The hash must match the zip's line in `SHA256SUMS`.
@@ -91,8 +91,7 @@ above is what ships.
 
 - **The taskbar requires one active display.** With two displays the taskbar stays native even if the DWM
   glass works on both.
-- **Repeated resolution changes** can switch the glass off temporarily. On a 26H2 VM, four quick changes
-  triggered a five-minute wait before the next start. This remains open.
+- **A resolution change** can switch the taskbar glass off for a few seconds (6 to 7 on a 26H2 VM) while it starts again.
 - **A taskbar hang at Win+Space** (seen once, 2026-12-04): the taskbar stopped answering as the input switcher
   opened, and Windows closed Explorer about 15 seconds later; the glass came back with the new Explorer. The cause
   is not known yet. If it happens to you, the glass saves a dump of Explorer in `%LOCALAPPDATA%\LiquidGlass\dumps`:

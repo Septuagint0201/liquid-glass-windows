@@ -6,6 +6,25 @@ follow Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-23
+
+Fixes for resolution changes and for Notification Center's corners.
+
+### Fixed
+
+- Several display resolution changes within a few minutes left the taskbar glass off, for five minutes after the fourth
+  and for good after the sixth. A change can end the glass's session, and each such end counted as a failure. Display
+  changes no longer count: the glass starts again once the display has kept still for 5 seconds. A change during a
+  longer wait, after real failures, ends that wait.
+- Notification Center: in a list longer than the panel, the notification at the panel's bottom edge showed Windows'
+  own 4 DIP corner, for example the one that took the place of a notification just closed. Its plate now keeps the
+  glass's corner there too.
+- Notification Center: after Clear all, the next notifications could have their lower corners cut off by a much larger
+  curve. The list kept the corners the glass had given it while the empty panel was short. The list is now trimmed to the
+  glass's own outline, whatever its length.
+- Notification Center: after closing the last notification of a long list and then Clear all, the panel could drop from
+  its corner radius (44 DIP) to a much smaller one (20). It now keeps the radius it had.
+
 ## [0.3.1] - 2026-12-22
 
 The glass comes back by itself after a DWM restart.

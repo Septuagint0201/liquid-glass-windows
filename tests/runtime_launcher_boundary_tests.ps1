@@ -90,6 +90,7 @@ function Enter-LgDiagnosticsConnection {
     [pscustomobject]@{Begun=$false}
 }
 function Start-LgDiagnosticsConnection { param($Lease); throw 'MOCK_CONNECTION_START_FAILURE' }
+function Remove-LgStaleDiagnosticsMarkers { }
 function Exit-LgDiagnosticsConnection { param($Lease); [IO.File]::WriteAllText((Join-Path $leaseEvidence 'lease-exited'),'disposed') }
 '@ | Set-Content -LiteralPath (Join-Path $fixture.Runtime 'connection-lease.ps1')
     # Override only this invocation's process discovery. Neither a real helper

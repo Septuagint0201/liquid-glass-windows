@@ -259,6 +259,9 @@ struct Plane {
     struct PlateInbox { std::mutex lock; std::vector<com_ptr<::IInspectable>> added; };
     std::shared_ptr<PlateInbox> plate_inbox{std::make_shared<PlateInbox>()};
     std::vector<winrt::weak_ref<X::Controls::Border>> plates; unsigned plates_kept{},plates_told{};
+    // Notification Center's list (its ScrollViewer, found by the walk) and the clip that trims it to the glass (keep_list).
+    bool nc{}; int list_card{-1}; winrt::weak_ref<X::Controls::ScrollViewer> list; bool list_clipped{},list_told{};
+    winrt::Windows::UI::Composition::CompositionClip list_native{nullptr}; winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry list_shape{nullptr}; float list_box[5]{};
     // Quick Settings' page switches (M4 S5): the card's height as last walked; a new height is walked
     // at once, inside the layout pass, before the frame is drawn. On 2026-11-22, each switch between the
     // home page and a sub-page exposed native acrylic for 28 to 75 ms, with tints and centring updated
@@ -573,6 +576,7 @@ std::wstring transform_text(X::UIElement const& ui) {
 void remember_plate(Plane& p,X::Controls::Border const& b);
 void reshape_one(Plane& p,X::DependencyObject const& at,X::FrameworkElement const& panel,int index,bool is_panel,bool leaf,std::array<double,4> const& clip,bool anchored,bool settling) {
     auto fe=at.try_as<X::FrameworkElement>(); if(!fe) return;
+    if(p.nc && !is_panel && !p.list.get()) if(auto scroller=at.try_as<X::Controls::ScrollViewer>(); scroller && scroller.Name()==L"ScrollViewer") { p.list=winrt::make_weak(scroller); p.list_card=index; }
     const auto glass=p.shape(index);
     // The growth Quick Settings' layout is placed for and measured with: the host's plan where it has
     // one (each side's growth whatever the radius, decided with the cards at rest), else the glass as
@@ -585,10 +589,19 @@ void reshape_one(Plane& p,X::DependencyObject const& at,X::FrameworkElement cons
     }
     if(p.qs_layout && p.window_mode && !is_panel) centre_in_glass(p,fe,glass,placing);
     Shape s(at);
-    const auto radius=s ? s.visit([](auto const& e){ return e.CornerRadius(); }) : X::CornerRadius{};
+    // A notification plate is known from its first walk, wherever it lies, and in the round preset it is keep_plates'
+    // alone: the rules below pass over what lies outside the panel and give what lies on its edge the edge's corners, so
+    // the plate at the bottom edge of a list longer than the panel had the native 4 DIP corner until it was scrolled away
+    // from the edge (2026-12-23, seen after closing the notification below it). The measure loses nothing: the list
+    // item's own backplate has the plate's box.
+    if(!is_panel && s.border && s.border.Name()==L"ItemOpaquePlating") {
+        remember_plate(p,s.border);
+        if(p.channel && p.channel->shape_round) return;
+    }
+    auto radius=s ? s.visit([](auto const& e){ return e.CornerRadius(); }) : X::CornerRadius{};
     const auto thick=s ? s.visit([](auto const& e){ return e.BorderThickness(); }) : X::Thickness{};
     const bool fill=s && bool(s.visit([](auto const& e){ return e.Background(); }));
-    const bool round=radius.TopLeft>0 || radius.TopRight>0 || radius.BottomRight>0 || radius.BottomLeft>0;
+    bool round=radius.TopLeft>0 || radius.TopRight>0 || radius.BottomRight>0 || radius.BottomLeft>0;
     const bool stroke=thick.Left>0 || thick.Top>0 || thick.Right>0 || thick.Bottom>0;
     const bool drawn=leaf || fill || stroke;
     if(!round && !stroke && !drawn && !fe.Shadow()) return;
@@ -737,7 +750,12 @@ void reshape_one(Plane& p,X::DependencyObject const& at,X::FrameworkElement cons
         if(e.sized) { fe.Width(e.width_own); fe.Height(e.height_own); e.sized=false; }
         e.snapped=false; e.padded=false; e.rigid=true; ++p.moved_content;
     }
-    const bool tint=p.qs_layout ? (!frame_like && fill && !moving && visible(s.visit([](auto const& x){ return x.Background(); }))) : fill;
+    // Notification Center's list: the Grid inside its ScrollViewer draws nothing (its fill is transparent) and is as high
+    // as the list, up to the panel. Taken for a tint while its bottom lay on the panel's edge it got the glass's corners,
+    // which then cut a shorter list, or were missing on a longer one (2026-12-23): keep_list trims the list instead.
+    const bool list_frame=p.nc && fill && s.grid && [&]{ auto root=X::Media::VisualTreeHelper::GetParent(fe); auto of=root ? X::Media::VisualTreeHelper::GetParent(root) : nullptr;
+        auto scroller=of ? of.try_as<X::Controls::ScrollViewer>() : nullptr; return scroller && scroller.Name()==L"ScrollViewer"; }();
+    const bool tint=p.qs_layout ? (!frame_like && fill && !moving && visible(s.visit([](auto const& x){ return x.Background(); }))) : fill && !list_frame;
     if(!is_panel && !settling && !moving && (tint || footer || divider) && !(it!=p.shaped.end() && it->second.rigid)) {
         bool known=it!=p.shaped.end() && it->second.snapped;
         if(known && !same(fe.Margin(),it->second.margin_applied)) { // the shell set a margin of its own
@@ -814,6 +832,13 @@ void reshape_one(Plane& p,X::DependencyObject const& at,X::FrameworkElement cons
             if(moved) {
                 fe.Margin(e.margin); if(e.padded && s) { const auto pad=e.padding; s.visit([&](auto const& x){ x.Padding(pad); }); }
                 if(e.sized) { fe.Width(e.width_own); fe.Height(e.height_own); e.sized=false; }
+                // Its corners and its clip too (2026-12-23): they were the glass's, for the edge it lay on, and a Grid
+                // clips what it holds to them.
+                if(e.arc) { try { X::Hosting::ElementCompositionPreview::GetElementVisual(fe).Clip(e.arc_native); } catch(...) {} e.arc=false; e.arc_native=nullptr; }
+                if(e.rounded && s && same(radius,e.applied)) {
+                    const auto native=e.original; s.visit([&](auto const& x){ x.CornerRadius(native); }); e.rounded=false; ++p.counts.corners;
+                    radius=native; round=radius.TopLeft>0 || radius.TopRight>0 || radius.BottomRight>0 || radius.BottomLeft>0;
+                }
                 e.snapped=false; e.padded=false; e.rigid=true; known=false; ++p.moved_content;
                 wchar_t row[1200]; std::wstring type(get_class_name(fe)); if(const auto dot=type.rfind(L'.');dot!=std::wstring::npos) type=type.substr(dot+1);
                 // Its transforms and its parent's, and where it lies in its parent (2026-11-22: after a
@@ -1107,12 +1132,7 @@ void reshape_one(Plane& p,X::DependencyObject const& at,X::FrameworkElement cons
         const bool known=it!=p.shaped.end() && it->second.rounded && same(radius,it->second.applied);
         if(!(known && std::abs(w-it->second.width)<0.5 && std::abs(h-it->second.height)<0.5)) {
             const auto original=known ? it->second.original : radius;
-            // A notification's plate (Notification Center's #ItemOpaquePlating, 4 DIP natively) is a card like
-            // the notifications above and below it (2026-12-10: a one-line notification's, 328x28, was made a
-            // pill, the capsule rule being for buttons and rows): plate_corners.
-            const bool plate=fe.Name()==L"ItemOpaquePlating";
-            if(plate) if(auto b=fe.try_as<X::Controls::Border>()) remember_plate(p,b);   // kept round every frame (keep_plates)
-            auto want=plate ? plate_corners(original,w,h) : rounder(original,w,h,p.radius);
+            auto want=rounder(original,w,h,p.radius);
             // The music card's album cover (#ThumbnailImage's frame) uses a smaller corner radius than the
             // rest of the card (2026-11-23).
             // The rule above made a square cover 8 DIP and a wide one (58.4x32.8) a capsule; 6 DIP,
@@ -1578,13 +1598,16 @@ void keep_plates(Plane& p) {
         void* const key=get_abi(b.as<winrt::Windows::Foundation::IUnknown>());
         auto rec=p.shaped.find(key);
         if(rec!=p.shaped.end() && !rec->second.element.get()) { p.shaped.erase(rec); rec=p.shaped.end(); }
-        if(rec!=p.shaped.end() && rec->second.rounded && same(now,rec->second.applied)) continue;   // as set
-        // As found, or as the shell set it again since: taken as native, and given back at the glass's end.
         const double w=b.ActualWidth(),h=b.ActualHeight();
-        const auto want=plate_corners(now,w,h);
+        const bool as_set=rec!=p.shaped.end() && rec->second.rounded && same(now,rec->second.applied);
+        // The native corner: the record's while the plate has what was set here, else as found, or as the shell set it
+        // again since; given back at the glass's end. The corner is worked out every time, as it depends on the plate's
+        // size, which changes without the shell setting the corner again (2026-12-23).
+        const auto native=as_set ? rec->second.original : now;
+        const auto want=plate_corners(native,w,h);
         if(same(want,now)) continue;
         if(rec==p.shaped.end()) rec=p.shaped.emplace(key,shaped_for(b)).first;
-        auto& e=rec->second; e.original=now; e.applied=want; e.rounded=true; e.width=w; e.height=h;
+        auto& e=rec->second; e.original=native; e.applied=want; e.rounded=true; e.width=w; e.height=h;
         b.CornerRadius(want); ++kept;
     }
     if(kept) {
@@ -1592,8 +1615,39 @@ void keep_plates(Plane& p) {
         if(p.plates_told<20) { ++p.plates_told; wchar_t row[160]; swprintf_s(row,L"notification plates kept round: %u now, %u in all (%zu known)",kept,p.plates_kept,p.plates.size()); note(row); }
     }
 }
+// Notification Center's list trimmed to the glass (2026-12-23). The card's own corners are square while its glass is round
+// (reshape_one), so a list as long as the panel ran past the glass's bottom corners. Its ScrollViewer is clipped to the
+// glass's outline, in its own coordinates: the bottom corners lie where the glass has them, whatever the list's length,
+// so a short list never meets them. The top is left open (the list's own viewport ends there). Looked at every frame, as
+// the panel changes its height with the list; set only when the outline moved. On the UI thread.
+void drop_list_clip(Plane& p) {
+    if(!p.list_clipped) return;
+    if(auto list=p.list.get()) try { X::Hosting::ElementCompositionPreview::GetElementVisual(list).Clip(p.list_native); } catch(...) {}
+    p.list_clipped=false; p.list_native=nullptr; p.list_shape=nullptr;
+}
+void keep_list(Plane& p) {
+    auto list=p.list.get();
+    if(!list) { p.list_clipped=false; p.list_native=nullptr; p.list_shape=nullptr; return; }
+    const auto glass=p.shape(p.list_card);
+    auto card=p.list_card>=0 && p.list_card<lg_shell::max_islands ? p.cards[p.list_card] : nullptr;
+    if(!p.hidden || !glass.round() || !card || !list.IsLoaded()) { drop_list_clip(p); return; }
+    const double w=card.ActualWidth(),h=card.ActualHeight(); if(w<1 || h<1) return;
+    const auto o=list.TransformToVisual(card).TransformPoint({0,0});
+    const float R=float(glass.radius),open=2*R+float(h);
+    const float box[5]{float(-o.X-glass.grow[0]),-o.Y-open,float(w-o.X+glass.grow[2]),float(h-o.Y+glass.grow[3]),R};
+    bool moved=!p.list_clipped; for(int i=0;i<5 && !moved;++i) moved=std::abs(box[i]-p.list_box[i])>0.05F;
+    if(!moved) return;
+    if(!p.list_clipped) {
+        auto v=X::Hosting::ElementCompositionPreview::GetElementVisual(list); auto c=v.Compositor();
+        p.list_native=v.Clip(); p.list_shape=c.CreateRoundedRectangleGeometry(); v.Clip(c.CreateGeometricClip(p.list_shape)); p.list_clipped=true;
+        if(!p.list_told) { p.list_told=true; wchar_t row[160]; swprintf_s(row,L"notification list trimmed to the glass: radius %.1f, %.1f,%.1f to %.1f,%.1f",box[4],box[0],box[1],box[2],box[3]); note(row); }
+    }
+    p.list_shape.Offset({box[0],box[1]}); p.list_shape.Size({box[2]-box[0],box[3]-box[1]}); p.list_shape.CornerRadius({R,R});
+    for(int i=0;i<5;++i) p.list_box[i]=box[i];
+}
 // Everything changed is given back where it still holds what was set.
 void unshape(Plane& p) {
+    drop_list_clip(p);
     for(auto& [key,e]:p.shaped) if(auto fe=e.held ? e.held : e.element.get()) try { give_back(p,fe,e); } catch(...) {}
     if(p.inner_clip) try { p.inner_clip.LeftInset(p.inner_native[0]); p.inner_clip.TopInset(p.inner_native[1]); p.inner_clip.RightInset(p.inner_native[2]); p.inner_clip.BottomInset(p.inner_native[3]); } catch(...) {}
     p.inner_clip=nullptr; p.inner_told=false;
@@ -1740,6 +1794,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
         auto plane=std::make_shared<Plane>(); plane->window_mode=window_mode; plane->channel=channel; plane->self=plane; plane->window=window;
         plane->plate_inbox=self->plate_inbox;   // the plates the shell reported while the TAP connected
         plane->dump_layout=plane->qs_layout=std::wstring(target.name)==L"quicksettings";
+        plane->nc=std::wstring_view(target.name)==L"notifications";
 #ifdef LG_SHELL_NC_DIAG
         plane->nc_diag=std::wstring(target.name)==L"notifications";
 #endif
@@ -1809,6 +1864,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
             ch.frame_x=LONG(at.X*scale+0.5f); ch.frame_y=LONG(at.Y*scale+0.5f); InterlockedIncrement(&ch.frame_sequence);
             if(plane->window_mode) fit_region_soon(plane);
             if(plane->window_mode && !plane->plates.empty()) try { keep_plates(*plane); } catch(...) {}
+            if(plane->nc) try { keep_list(*plane); } catch(...) {}
 #ifdef LG_SHELL_NC_DIAG
             if(plane->nc_diag) try { nc_diag_note(*plane,L"frame"); } catch(...) {}
 #endif
@@ -1933,6 +1989,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
             p.hidden=hide;
             if(hide) p.dirty=true; // the loop below starts the first walk
             if(hide && p.window_mode) try { keep_plates(p); } catch(...) {}   // the plates round before the first walk
+            if(hide && p.nc) try { keep_list(p); } catch(...) {}
         };
         // Window mode: the window's region (2026-11-22: Quick Settings' and Notification
         // Center's glass was cut off at the old edge). Both windows have a region, a rectangle round
