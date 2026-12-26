@@ -11,6 +11,9 @@
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
+#ifdef LG_RUNTIME_LIT_LOG
+#include <winrt/Windows.UI.Xaml.Automation.h>
+#endif
 #include <winrt/Windows.UI.Composition.h>
 #include <algorithm>
 #include <array>
@@ -227,6 +230,53 @@ class TaskbarLayout final {
         if(fseek(file,0,SEEK_END)==0 && ftell(file)<(1L<<20)) { fputws(time,file); fputws(line.c_str(),file); }
         fclose(file);
     }
+#ifdef LG_RUNTIME_LIT_LOG
+    // build.ps1 -LitLog (2026-12-23, never in a release): two highlights stayed on the owner's taskbar, one on a window
+    // that was no longer active. Written down once per spell when two or more application buttons stay lit for 2 s with
+    // the pointer off them and no attention asked for: each one's visual states, brush, the window's process and whether
+    // it is in front; and once more when the spell ends. No window titles.
+    ULONGLONG lit_since_{}; bool lit_told_{}; int lit_notes_{};
+    std::wstring lit_trace_; int lit_traces_{}; // -LitLog 2: every change of the application buttons' highlights.
+    static std::wstring process_of(HWND window) {
+        DWORD pid{}; if(!window || !GetWindowThreadProcessId(window,&pid)) return L"?";
+        HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid); if(!process) return L"?";
+        wchar_t path[MAX_PATH]{}; DWORD size=MAX_PATH; const bool ok=QueryFullProcessImageNameW(process,0,path,&size)!=FALSE; CloseHandle(process);
+        const std::wstring full=ok ? path : L"?"; const auto cut=full.rfind(L'\\'); return cut==std::wstring::npos ? full : full.substr(cut+1);
+    }
+    static bool lit_preview_up() {
+        for(HWND w=FindWindowExW(nullptr,nullptr,L"XamlExplorerHostIslandWindow",nullptr);w;w=FindWindowExW(nullptr,w,L"XamlExplorerHostIslandWindow",nullptr))
+            if(GetWindowThreadProcessId(w,nullptr)==GetCurrentThreadId() && IsWindowVisible(w) && GetWindowTextLengthW(w)==0) return true;
+        return false;
+    }
+    void lit_note(std::vector<size_t> const& lit,ULONGLONG lasted) {
+        const HWND front=GetForegroundWindow(); wchar_t cls[64]{}; if(front) GetClassNameW(front,cls,64);
+        wchar_t head[200]; swprintf_s(head,L"LiquidGlass lit buttons: %zu for %llu ms; in front %.40s %.40s (0x%llx), remote session %d",lit.size(),lasted,process_of(front).c_str(),cls,
+            static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(front)),GetSystemMetrics(SM_REMOTESESSION));
+        std::wstring line(head);
+        for(size_t b:lit) {
+            auto const& border=borders_[b]; std::wstring id=L"?";
+            for(X::DependencyObject up=border;up;up=X::Media::VisualTreeHelper::GetParent(up))
+                if(winrt::get_class_name(up)==L"Taskbar.TaskListButton") { id=X::Automation::AutomationProperties::GetAutomationId(up); break; }
+            HWND window{}; if(const auto at=id.find(L"0x");at!=std::wstring::npos) window=reinterpret_cast<HWND>(static_cast<uintptr_t>(wcstoull(id.c_str()+at,nullptr,16)));
+            const auto r=bounds(border); unsigned argb{}; if(auto solid=border.Background().try_as<X::Media::SolidColorBrush>()) { const auto c=solid.Color(); argb=(unsigned(c.A)<<24)|(unsigned(c.R)<<16)|(unsigned(c.G)<<8)|c.B; }
+            wchar_t row[260]; swprintf_s(row,L"; [%.60s %.40s%s at %.0f..%.0f brush %08X opacity %.2f states",id.c_str(),window ? process_of(window).c_str() : L"-",window && window==front ? L" (front)" : L"",r.left,r.right,argb,border.Opacity());
+            line+=row;
+            if(b<watches_.size()) for(auto const& g:watches_[b].groups) if(auto state=g.CurrentState()) { line+=L" "; line+=std::wstring(g.Name())+L"="+std::wstring(state.Name()); }
+            line+=L"]";
+        }
+        if(line.size()>1800) line.resize(1800); note(line+L"\n");
+    }
+    void watch_lit(std::vector<size_t> const& lit) {
+        const ULONGLONG now=GetTickCount64();
+        if(lit.size()<2) {
+            if(lit_told_) { wchar_t row[120]; swprintf_s(row,L"LiquidGlass lit buttons: over after %llu ms\n",now-lit_since_); note(row); }
+            lit_since_=0; lit_told_=false; return;
+        }
+        if(!lit_since_) lit_since_=now;
+        if(lit_told_ || now-lit_since_<2000 || lit_notes_>=100) return;
+        lit_told_=true; ++lit_notes_; lit_note(lit,now-lit_since_);
+    }
+#endif
     void scan() {
         borders_.clear(); watches_.clear(); owners_.clear();
         const int count=X::Media::VisualTreeHelper::GetChildrenCount(repeater_);
@@ -323,6 +373,12 @@ public:
         Snapshot s;
         constexpr float inset=3,edge=2;
         Rect buttons{1e9F,0,-1e9F,0};
+#ifdef LG_RUNTIME_LIT_LOG
+        std::vector<size_t> lit; POINT lit_at{}; GetCursorPos(&lit_at); std::wstring lit_trace;
+        // The pointer counts only on the bar itself: above it, a lit button is not lit by it (seen on the VM).
+        RECT lit_bar{}; const bool lit_over=GetWindowRect(FindWindowW(L"Shell_TrayWnd",nullptr),&lit_bar) && PtInRect(&lit_bar,lit_at);
+        const float lit_x=float(lit_at.x-lit_bar.left);
+#endif
         bool any_attention{}; size_t off{},off_first=SIZE_MAX; Rect off_r{};
         for(size_t b=0;b<borders_.size();++b) {
             auto const& border=borders_[b];
@@ -340,9 +396,25 @@ public:
                 index=int(s.pills.size()); s.pills.push_back(pill); s.pill_radius.push_back(radius); s.presence.push_back(p);
                 bool asks{}; if(b<watches_.size() && !watches_[b].groups.empty()) { try { asks=attention(watches_[b]); if(asks) indicator_rgb(watches_[b].indicator,s.attention_rgb); } catch(...) {} }
                 s.attention.push_back(asks ? 1.0F : 0.0F); any_attention|=asks;
+#ifdef LG_RUNTIME_LIT_LOG
+                if(LG_RUNTIME_LIT_LOG>1 && b<owners_.size() && owners_[b]==L"Taskbar.TaskListButton") { wchar_t t[64]; swprintf_s(t,L" %.0f=%.1f%s",r.left,p,asks ? L"!" : L""); lit_trace+=t; }
+                // Not the button under the pointer, nor, while a window preview is up, the hovered one it belongs to (Windows
+                // keeps it in a PointerOver state while the pointer is on the preview).
+                if(p>0.3F && b<owners_.size() && owners_[b]==L"Taskbar.TaskListButton" && (!asks || LG_RUNTIME_LIT_LOG>1)) {
+                    const auto view=content_.XamlRoot(); const float k=view ? float(view.RasterizationScale()) : 1.0F;
+                    if(!lit_over || lit_x<r.left*k || lit_x>r.right*k) {
+                        bool hovered{}; if(b<watches_.size()) try { for(auto const& g:watches_[b].groups) if(auto state=g.CurrentState()) hovered|=std::wstring_view(state.Name()).find(L"PointerOver")!=std::wstring_view::npos; } catch(...) {}
+                        if(!hovered || !lit_preview_up()) lit.push_back(b);
+                    }
+                }
+#endif
             }
             if(!search) { s.targets.push_back(pill); s.target_radius.push_back(radius); s.target_pill.push_back(index); }
         }
+#ifdef LG_RUNTIME_LIT_LOG
+        try { watch_lit(lit); } catch(...) {}
+        if(LG_RUNTIME_LIT_LOG>1 && lit_trace!=lit_trace_ && lit_traces_<300) { ++lit_traces_; lit_trace_=lit_trace; if(lit_trace.size()>400) lit_trace.resize(400); note(L"LiquidGlass lit trace:"+lit_trace+L"\n"); }
+#endif
         if(off!=off_logged_ && off_notes_<12) {
             ++off_notes_; off_logged_=off; wchar_t line[320];
             if(off) swprintf_s(line,L"LiquidGlass taskbar row: %zu recycled item(s) off the bar left out, first %s @%.1f,%.1f %.1fx%.1f; buttons %.1f..%.1f of %.1f\n",

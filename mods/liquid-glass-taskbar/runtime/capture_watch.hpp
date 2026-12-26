@@ -11,7 +11,8 @@
 // duplication, GDI) leaves no record and is not seen.
 //
 // An entry counts only while its application is running (a capture cut short by a crash would
-// otherwise hold the still backdrop for good), and never for this project's own processes.
+// otherwise hold the still backdrop for good), and never for this project's own processes or for an
+// assistant's screen reader (assistant()).
 #pragma once
 #include <windows.h>
 #include <appmodel.h>
@@ -51,13 +52,20 @@ inline bool own(std::wstring const& path) {
     }
     return false;
 }
+// Codex's computer-use helpers (codex-computer-use.exe, codex-computer-use-swift.exe): they look at the screen for the
+// assistant, nobody watches what they capture, and one can stay open for hours with nothing going on (2026-12-26: idle,
+// open for 45 minutes, and the backdrop still all that time). path: lower case.
+inline bool assistant(std::wstring const& path) {
+    const auto cut=path.rfind(L'\\'); const std::wstring leaf=cut==std::wstring::npos ? path : path.substr(cut+1);
+    return leaf==L"codex-computer-use.exe" || (leaf.starts_with(L"codex-computer-use-") && leaf.ends_with(L".exe"));
+}
 inline bool screen_capture_active() {
     std::vector<Entry> entries;
     for(auto kind:{L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\graphicsCaptureProgrammatic",
                    L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\graphicsCaptureWithoutBorder"})
         open_entries(HKEY_CURRENT_USER,kind,true,entries);
     for(auto& e:entries) if(!e.packaged) for(auto& c:e.name) if(c==L'#') c=L'\\';
-    std::erase_if(entries,[](Entry const& e){ return !e.packaged && own(e.name); });
+    std::erase_if(entries,[](Entry const& e){ return !e.packaged && (own(e.name) || assistant(e.name)); });
     if(entries.empty()) return false;
     // Running: an executable path or a package family name among the processes.
     const HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0); if(snapshot==INVALID_HANDLE_VALUE) return false;

@@ -116,7 +116,7 @@ struct Attachment {
     ~Attachment() { if(channel) UnmapViewOfFile(channel); for(HANDLE h:{process,section,event}) if(h) CloseHandle(h); }
     void beat() { if(channel) InterlockedExchange64(&channel->host_beat,LONG64(GetTickCount64())); }
 };
-std::unique_ptr<Attachment> attach(lg_shell::Target const& target,DWORD pid,std::filesystem::path const& dll,HANDLE surface,bool test_mismatch,bool fault_test,bool survey=false) {
+std::unique_ptr<Attachment> attach(lg_shell::Target const& target,DWORD pid,std::filesystem::path const& dll,HANDLE surface,std::array<HANDLE,lg_shell::max_menus> const& menus,bool test_mismatch,bool fault_test,bool survey=false) {
     lg_shell::admit_target(target,pid,dll,test_mismatch);
     auto a=std::make_unique<Attachment>(); a->pid=pid;
     a->process=OpenProcess(PROCESS_DUP_HANDLE|SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
@@ -126,14 +126,15 @@ std::unique_ptr<Attachment> attach(lg_shell::Target const& target,DWORD pid,std:
     a->channel=static_cast<lg_shell::Channel*>(MapViewOfFile(a->section,FILE_MAP_ALL_ACCESS,0,0,sizeof(lg_shell::Channel)));
     if(!a->channel) throw std::runtime_error("channel mapping");
     new(a->channel) lg_shell::Channel{}; a->channel->host=lg_shell::host_marker; a->beat();
-    HANDLE rs{},re{},rf{};
+    HANDLE rs{},re{},rf{}; std::array<HANDLE,lg_shell::max_menus> rm{};
     // The copies made in the shell host are closed there again if a later one fails (code review S3, 2026-12-03).
-    auto close_remote=[&]{ for(HANDLE h:{rs,re,rf}) if(h) DuplicateHandle(a->process,h,nullptr,nullptr,0,FALSE,DUPLICATE_CLOSE_SOURCE); };
+    auto close_remote=[&]{ for(HANDLE h:{rs,re,rf,rm[0],rm[1]}) if(h) DuplicateHandle(a->process,h,nullptr,nullptr,0,FALSE,DUPLICATE_CLOSE_SOURCE); };
     if(!DuplicateHandle(GetCurrentProcess(),a->section,a->process,&rs,FILE_MAP_READ|FILE_MAP_WRITE,FALSE,0)
         || !DuplicateHandle(GetCurrentProcess(),a->event,a->process,&re,EVENT_MODIFY_STATE,FALSE,0)
         || !DuplicateHandle(GetCurrentProcess(),surface,a->process,&rf,0,FALSE,DUPLICATE_SAME_ACCESS)) { close_remote(); throw std::runtime_error("duplicate into the shell host"); }
-    wchar_t data[240]; swprintf_s(data,L"target=%s;section=%llx;event=%llx;surface=%llx%s%s",std::wstring(target.name).c_str(),
-        (unsigned long long)(uintptr_t)rs,(unsigned long long)(uintptr_t)re,(unsigned long long)(uintptr_t)rf,fault_test ? L";fault=1" : L"",survey ? L";survey=1" : L"");
+    for(size_t i=0;i<menus.size();++i) if(menus[i] && !DuplicateHandle(GetCurrentProcess(),menus[i],a->process,&rm[i],0,FALSE,DUPLICATE_SAME_ACCESS)) { close_remote(); throw std::runtime_error("duplicate a menu surface into the shell host"); }
+    wchar_t data[320]; swprintf_s(data,L"target=%s;section=%llx;event=%llx;surface=%llx;menu0=%llx;menu1=%llx%s%s",std::wstring(target.name).c_str(),
+        (unsigned long long)(uintptr_t)rs,(unsigned long long)(uintptr_t)re,(unsigned long long)(uintptr_t)rf,(unsigned long long)(uintptr_t)rm[0],(unsigned long long)(uintptr_t)rm[1],fault_test ? L";fault=1" : L"",survey ? L";survey=1" : L"");
     const HRESULT result=lg_shell::initialize(pid,dll.wstring(),data);
     wchar_t row[160]; swprintf_s(row,L"connect pid=%lu initialize=0x%08X",pid,unsigned(result)); log(row);
     if(FAILED(result)) { close_remote(); return nullptr; }
@@ -204,6 +205,12 @@ int wmain(int argc,wchar_t** argv) {
         else log(L"extension points disabled: no hook DLLs (an overlay's on-screen display stays out of the glass)");
         lg_live::w::D3D11Device device; lg_live::demand(device.initialize(false),L"shell glass D3D device");
         HANDLE surface{}; winrt::check_hresult(DCompositionCreateSurfaceHandle(COMPOSITIONOBJECT_ALL_ACCESS,nullptr,&surface));
+        // Start's menus (start_menus.hpp): a surface each, their glass drawn from the panel's own capture, which is
+        // `wide` instead of `strip` for such a target.
+        std::array<HANDLE,lg_shell::max_menus> menu_surfaces{};
+        if(target->menus>0) for(auto& h:menu_surfaces) winrt::check_hresult(DCompositionCreateSurfaceHandle(COMPOSITIONOBJECT_ALL_ACCESS,nullptr,&h));
+        struct Menu { com_ptr<IDXGISwapChain1> chain; com_ptr<ID3D11Texture2D> input; std::unique_ptr<lg_live::OpticalGlass> glass; LONG ordinal{},revision{-1}; RECT rect{}; uint64_t style{}; bool dark{}; float light_x{},light_y{}; unsigned presents{}; };
+        std::array<Menu,lg_shell::max_menus> menus{}; unsigned menus_drawn{}; RECT wide{};
         com_ptr<IDXGIDevice> dxgi; winrt::check_hresult(device.device()->QueryInterface(__uuidof(IDXGIDevice),dxgi.put_void()));
         com_ptr<IDXGIAdapter> adapter; winrt::check_hresult(dxgi->GetAdapter(adapter.put()));
         com_ptr<IDXGIFactoryMedia> media; winrt::check_hresult(adapter->GetParent(__uuidof(IDXGIFactoryMedia),media.put_void()));
@@ -356,6 +363,7 @@ int wmain(int argc,wchar_t** argv) {
         };
         auto renew=[&](bool new_device,wchar_t const* why) {
             source.reset(); input=nullptr; glass.reset(); width=0; height=0;
+            for(auto& m:menus) { m.glass.reset(); m.input=nullptr; m.ordinal=0; if(new_device) m.chain=nullptr; }
             if(new_device) {
                 chain=nullptr; lg_live::demand(device.initialize(false),L"shell glass D3D device");
                 com_ptr<IDXGIDevice> d; winrt::check_hresult(device.device()->QueryInterface(__uuidof(IDXGIDevice),d.put_void()));
@@ -376,8 +384,50 @@ int wmain(int argc,wchar_t** argv) {
         // until it answers again; a capture that could not be made gives the native look for that opening.
         unsigned hung_seen{},back_seen{}; bool capture_told{};
         auto make_source=[&]() -> bool {
-            try { source=std::make_unique<lg_live::MonitorSource>(device,strip); return true; }
+            wide=strip;
+            if(target->menus>0) { const LONG more=LONG(target->menus*scale); wide.left=std::max(monitor.rcMonitor.left,strip.left-more); wide.right=std::min(monitor.rcMonitor.right,strip.right+more); }
+            try { source=std::make_unique<lg_live::MonitorSource>(device,wide); return true; }
             catch(winrt::hresult_error const& e) { if(e.code()!=lg_capture::k_hung) throw; source.reset(); opening_glass=false; log(L"no capture: the capture service does not answer (the native look for this opening)"); return false; }
+        };
+        // Start's menus: each one's glass cut from the panel's picture, drawn when that changes or the menu does.
+        auto serve_menus=[&](bool backdrop_changed) {
+            auto& c=*current->channel; c.menu_radius=LONG(std::lround(style.radius*100));
+            c.menu_exclude=source->frozen() ? 0 : 1; MemoryBarrier(); c.menu_ready=fresh>0 ? 1 : 0;
+            for(int i=0;i<lg_shell::max_menus;++i) {
+                auto& at=c.menu[i]; auto& m=menus[i]; const LONG revision=lg_runtime::read32(at.revision),ordinal=lg_runtime::read32(at.ordinal);
+                if(!ordinal || fresh==0) { if(!ordinal) m.ordinal=0; continue; }
+                const bool dark=lg_live::style_dark(style); bool draw=backdrop_changed;
+                if(revision!=m.revision || ordinal!=m.ordinal) {
+                    const RECT r{at.x,at.y,at.x+at.width,at.y+at.height}; const float k=at.scale_percent/100.0F; LONG g[5]; for(int n=0;n<5;++n) g[n]=at.glass[n];
+                    MemoryBarrier(); if(lg_runtime::read32(at.revision)!=revision) continue;   // being written: the next loop
+                    if(at.refused==ordinal) continue;
+                    if(k<=0 || r.right-r.left<16 || r.bottom-r.top<16 || r.left<wide.left || r.right>wide.right || r.top<wide.top || r.bottom>wide.bottom) {
+                        InterlockedExchange(&at.refused,ordinal); swprintf_s(row,L"menu %ld at %ld,%ld..%ld,%ld is outside the capture %ld..%ld: native",ordinal,r.left,r.top,r.right,r.bottom,wide.left,wide.right); log(row); continue; }
+                    const lg_live::GlassRect shape{g[0]/100.0F,g[1]/100.0F,g[2]/100.0F,g[3]/100.0F,g[4]/100.0F};
+                    if(ordinal!=m.ordinal || !m.glass) {
+                        const UINT w=UINT(r.right-r.left),h=UINT(r.bottom-r.top);
+                        DXGI_SWAP_CHAIN_DESC1 desc{}; desc.Width=w; desc.Height=h; desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM; desc.SampleDesc.Count=1;
+                        desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT; desc.BufferCount=2; desc.Scaling=DXGI_SCALING_STRETCH; desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; desc.AlphaMode=DXGI_ALPHA_MODE_PREMULTIPLIED;
+                        if(!m.chain) winrt::check_hresult(media->CreateSwapChainForCompositionSurfaceHandle(device.device(),menu_surfaces[i],&desc,nullptr,m.chain.put()));
+                        else winrt::check_hresult(m.chain->ResizeBuffers(0,w,h,DXGI_FORMAT_UNKNOWN,0));
+                        D3D11_TEXTURE2D_DESC td{}; td.Width=w; td.Height=h; td.MipLevels=1; td.ArraySize=1; td.Format=DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count=1; td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+                        m.input=nullptr; winrt::check_hresult(device.device()->CreateTexture2D(&td,nullptr,m.input.put()));
+                        const lg_live::OpticalGeometry geometry{shape.left*k,shape.top*k,shape.width*k,shape.height*k,k,float(r.left-monitor.rcMonitor.left)/k,float(r.top-monitor.rcMonitor.top)/k,
+                            float(monitor.rcMonitor.right-monitor.rcMonitor.left)/k,float(monitor.rcMonitor.bottom-monitor.rcMonitor.top)/k};
+                        m.light_x=geometry.light_origin_x+shape.left+shape.width/2; m.light_y=geometry.light_origin_y+shape.top+shape.height/2;
+                        auto s=panel(rest_y); s.light_x=m.light_x; s.light_y=m.light_y;
+                        m.glass=std::make_unique<lg_live::OpticalGlass>(device,w,h,geometry,s,dark,0,false); m.rect=r; m.style=style_revision; m.dark=dark; m.presents=0;
+                        if(++menus_drawn<=20 || menus_drawn%50==0) { swprintf_s(row,L"menu %u: glass %ux%u px at %ld,%ld",menus_drawn,w,h,r.left,r.top); log(row); }
+                    }
+                    m.glass->set_surfaces({shape},{}); m.ordinal=ordinal; m.revision=revision; draw=true;
+                }
+                if(m.style!=style_revision || m.dark!=dark) { auto s=panel(rest_y); s.light_x=m.light_x; s.light_y=m.light_y; m.glass->set_style(s,dark); m.style=style_revision; m.dark=dark; draw=true; }
+                if(!draw && m.presents) continue;
+                const D3D11_BOX box{UINT(m.rect.left-wide.left),UINT(m.rect.top-wide.top),0,UINT(m.rect.right-wide.left),UINT(m.rect.bottom-wide.top),1};
+                device.context()->CopySubresourceRegion(m.input.get(),0,0,0,0,source->texture(),0,&box);
+                m.glass->render(m.input.get());
+                if(m.glass->present(m.chain.get(),0,UINT(m.rect.bottom-m.rect.top))) { ++m.presents; InterlockedExchange(&at.presented,ordinal); }
+            }
         };
         // Not while the taskbar's runtime sees a full-screen window in front (2026-12-12): the read asks Windows for the
         // display configuration (QueryDisplayConfig and two DisplayConfigGetDeviceInfo), and six hosts doing so every
@@ -455,7 +505,7 @@ int wmain(int argc,wchar_t** argv) {
                     if(!host_shown(*target,pid)) log(L"connecting while another of the host's windows shows (it answers now)");
                 }
                 else Sleep(1500);
-                try { current=attach(*target,pid,dll,surface,test_mismatch,fault_arg==L"tap" && connects==0,survey); }
+                try { current=attach(*target,pid,dll,surface,menu_surfaces,test_mismatch,fault_arg==L"tap" && connects==0,survey); }
                 catch(lg_shell::Refusal const& e) {
                     swprintf_s(row,L"refused %s pid=%lu: %s",label(*target).c_str(),pid,widen(e.what()).c_str()); log(row);
                     if(e.changed) refused_pid=pid; else retry_at=GetTickCount64()+5000;
@@ -652,7 +702,7 @@ int wmain(int argc,wchar_t** argv) {
                 if(openings<=2 || openings%50==0) { swprintf_s(row,L"opening %u (%s, excluded=%d)",openings,still ? L"still" : L"live",int(excluded)); log(row); }
                 if(fault_arg==L"host" && openings==2) throw std::runtime_error("fault test: the host fails at its second opening");
             } else if(!now_shown && shown) {
-                shown=false; InterlockedExchange(&ch.track,0);
+                shown=false; ch.menu_ready=0; InterlockedExchange(&ch.track,0);
                 if(source && !source->frozen()) source->freeze();
                 // One line per opening: the evidence for the gate (M3 S7) and for daily use.
                 wchar_t extra[260]{};
@@ -662,7 +712,7 @@ int wmain(int argc,wchar_t** argv) {
                 swprintf_s(row,L"opening %u closed: shown %llu ms, presents %u, first present %lld ms, ahead %u (max %ld px)%ls",openings,GetTickCount64()-opened_at,
                     presents-presents_at_open,first_present ? (long long)(first_present-opened_at) : -1LL,predicted,lead_max,extra); log(row);
             }
-            if(!shown || !glass || !source || !opening_glass) { Sleep(8); continue; }
+            if(!shown || !glass || !source || !opening_glass) { ch.menu_ready=0; Sleep(8); continue; }
             bool changed=false;
             // A still screen sends no frames; that is not a broken capture (S4).
             if(!source->frozen() && GetTickCount64()-source->last_arrival()>1000) source->reset_epoch();
@@ -688,6 +738,7 @@ int wmain(int argc,wchar_t** argv) {
                     }
                 }
             }
+            if(target->menus>0) serve_menus(changed);
             const LONG sequence=lg_runtime::read32(ch.frame_sequence);
             const LONG y=sequence>0 ? ch.frame_y : ch.layout_y;
             if(sequence>0) {
@@ -1025,7 +1076,7 @@ int wmain(int argc,wchar_t** argv) {
             const LONG monitor_h=monitor.rcMonitor.bottom-monitor.rcMonitor.top,top=frame.top+cut_y-margin_px-monitor.rcMonitor.top;
             const LONG from=std::max<LONG>(top,0),to=std::min<LONG>(top+LONG(height),monitor_h);
             if(to<=from) { nap(1000); continue; } // nothing of the panel on the monitor yet
-            const D3D11_BOX box{0,UINT(from),0,width,UINT(to),1};
+            const D3D11_BOX box{UINT(strip.left-wide.left),UINT(from),0,UINT(strip.left-wide.left)+width,UINT(to),1};
             device.context()->CopySubresourceRegion(input.get(),0,0,UINT(from-top),0,source->texture(),0,&box);
             glass->render(input.get());
             const bool shown_now=glass->present(chain.get(),0,height);
@@ -1035,7 +1086,8 @@ int wmain(int argc,wchar_t** argv) {
             }
         }
         swprintf_s(row,L"done connects=%u openings=%u presents=%u still_pictures=%u",connects,openings,presents,stills); log(row);
-        CloseHandle(surface); return 0;
+        CloseHandle(surface); for(HANDLE h:menu_surfaces) if(h) CloseHandle(h);
+        return 0;
     } catch(winrt::hresult_error const& e) {
         // The monitor went into HDR while a capture was being made (the check above is once a second): the native
         // look back, and exit 3, which the supervisor does not count as an early end.

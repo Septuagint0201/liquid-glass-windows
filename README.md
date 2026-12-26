@@ -3,8 +3,8 @@
 Real-time liquid glass on Windows 11's own shell: a refractive, blurred, light-catching glass that shows what is
 really behind it, drawn on the GPU (C++23, Direct3D 11, DirectComposition, HLSL).
 
-> **Status: `0.3.2` (2026-12-23), a fix release: resolution changes and Notification Center's corners.** It is in
-> daily use on its author's PC, but it changes how Windows draws its shell from inside Windows' own processes. Read
+> **Status: `0.3.3` (2026-12-26), a fix release: the window preview's tooltips, and a backdrop that stays live.** It is
+> in daily use on its author's PC, but it changes how Windows draws its shell from inside Windows' own processes. Read
 > [DISCLOSURE.md](DISCLOSURE.md) before you run it, and [Known issues](#known-issues) below.
 
 ## What gets glass
@@ -12,7 +12,7 @@ really behind it, drawn on the GPU (C++23, Direct3D 11, DirectComposition, HLSL)
 | Part | Surfaces |
 |---|---|
 | Taskbar | The taskbar and tray (glass islands that follow the buttons), window previews, the taskbar's menus and tooltips, Alt+Tab, Task View, Win+X, the volume and brightness display, Snap layouts and Snap Assist, the Win+Space input switcher, File Explorer's menus, tooltips and (optionally) its windows |
-| Shell glass | Start, Search, Quick Settings, the Notification Center, notification banners, taskbar jump lists |
+| Shell glass | Start and its menus, Search, Quick Settings, the Notification Center, notification banners, taskbar jump lists |
 | DWM part (optional) | A "fake glass" for File Explorer's windows and classic title bars, made from DWM's own Acrylic |
 
 The tray panel, `lg_panel.exe`, sets it up, pauses and resumes it, and changes its look (refraction, thickness,
@@ -58,7 +58,7 @@ From 0.3.0 each release has these files beside the zip:
 In PowerShell, in the folder with the downloads and a copy of `allowed_signers`:
 
     cmd /c "ssh-keygen -Y verify -f allowed_signers -I liquid-glass-release -n file -s SHA256SUMS.sig < SHA256SUMS"
-    (Get-FileHash liquid-glass-0.3.2.zip).Hash
+    (Get-FileHash liquid-glass-0.3.3.zip).Hash
 
 The first command must print `Good "file" signature for liquid-glass-release` (`ssh-keygen` comes with Windows'
 OpenSSH client). The hash must match the zip's line in `SHA256SUMS`.

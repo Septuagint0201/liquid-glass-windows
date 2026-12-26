@@ -1,5 +1,6 @@
 // M5 S4 (docs/m5-s4-tooltips-2026-11-24.md): glass behind the taskbar's tooltips, and since 2026-12-02 the
-// tray overflow flyout's (its own island on the same thread; see Manager::read_overflow).
+// tray overflow flyout's (its own island on the same thread; see Manager::read_overflow), and since 2026-12-24 the
+// window preview's (a title that is cut off, the close button; its island too: see Manager::loaded).
 // A taskbar tooltip is a ToolTip of the taskbar's own thread, an open popup of the taskbar's
 // XamlRoot shown in a small windowed popup (Xaml_WindowedPopupClass, 164x52 px for a card of
 // 122.4x32 DIP at 125 %), so the runtime reaches it without a locator. The 2026-11-24 survey found
@@ -71,8 +72,9 @@ class Surface final {
         ox_=std::max(0.0F,(float(win_.right-win_.left)/scale_-cw_)/2)-cut_x_; oy_=std::max(0.0F,(float(win_.bottom-win_.top)/scale_-ch_)/2)-cut_y_; }
     // The card's place in its window, from its place in the taskbar's island (the window's origin
     // is the island's) and the popup window's; centred when that is not plausible.
-    void measure(HWND island) {
-        RECT ir{}; if(!island || !GetWindowRect(island,&ir)) { detail(L"placed centred: no island window"); return; }
+    // screen: an island that covers its monitor (the window preview's), whose window may have no size.
+    void measure(HWND island,RECT const* screen) {
+        RECT ir{}; if(screen) ir=*screen; else if(!island || !GetWindowRect(island,&ir)) { detail(L"placed centred: no island window"); return; }
         const auto p=tip_.TransformToVisual(nullptr).TransformPoint({0,0});
         const float x=(float(ir.left)+p.X*scale_-float(win_.left))/scale_,y=(float(ir.top)+p.Y*scale_-float(win_.top))/scale_;
         const float ww=float(win_.right-win_.left)/scale_,wh=float(win_.bottom-win_.top)/scale_;
@@ -131,7 +133,7 @@ public:
     void over_flyout() { over_flyout_=true; } // a tooltip of the tray flyout's island
     // placed: the card must be where its island says (a tooltip's window is shown at -5,1378 first
     // and moved to its place about 3 ms later: a surface made there was made again).
-    Surface(ToolTip tip,HWND top,HWND island,lg_live::w::D3D11Device& device,lg_runtime::CaptureItemCache& cache,lg_runtime::Policies& policies,bool placed):top_(top),tip_(std::move(tip)),device_(device),cache_(cache) {
+    Surface(ToolTip tip,HWND top,HWND island,lg_live::w::D3D11Device& device,lg_runtime::CaptureItemCache& cache,lg_runtime::Policies& policies,bool placed,bool screen_island):top_(top),tip_(std::move(tip)),device_(device),cache_(cache) {
         using namespace winrt; using UI::Xaml::Hosting::ElementCompositionPreview; using lg_live::demand;
         try {
         demand(tip_ && tip_.IsLoaded(),L"tip loaded");
@@ -146,7 +148,7 @@ public:
         tw_=UINT(rect_.right-rect_.left); th_=UINT(rect_.bottom-rect_.top); demand(tw_>=16 && th_>=16 && tw_<=4096 && th_<=4096,L"tip extent");
         cw_=float(tip_.ActualWidth()); ch_=float(tip_.ActualHeight()); demand(cw_>=12 && ch_>=12,L"tip card bounds");
         demand(float(tw_)>=cw_*scale_-2 && float(th_)>=ch_*scale_-2,L"tip window smaller than its card");
-        measure(island); demand(measured_ || !placed,L"tip window not placed yet"); place(); if(measured_text_[0]) detail(measured_text_);
+        measure(island,screen_island ? &info.rcMonitor : nullptr); demand(measured_ || !placed,L"tip window not placed yet"); place(); if(measured_text_[0]) detail(measured_text_);
         glass_rect_={ox_,oy_,cw_,ch_,radius()};
         policy_=policies.acquire(top_);
         source_=std::make_unique<lg_live::MonitorSource>(device_,rect_,false,&cache_,0,top_);
@@ -261,6 +263,10 @@ class Manager final {
         // shows (a running app's button tooltip under the app's window preview: popup not open, card
         // 0x0); those are counted as not shown, not as native.
         bool seen_open{};
+        // Open with its card, but its window has no size: a running app's button tooltip while the app's window preview is
+        // up (2026-12-24, 24H2 and 26H2: nothing of it on the screen). Counted as not shown too.
+        bool unplaced{};
+        bool preview{}; // on the window preview's island, which covers its monitor
         HWND island{}; // its island's window when it is not the taskbar's (the tray overflow's); null: the taskbar's
     };
     std::vector<std::unique_ptr<Entry>> entries_;
@@ -309,21 +315,22 @@ class Manager final {
         try { if(auto tip=e.tip.get()) { tip.Loaded(e.loaded_token); tip.Unloaded(e.unloaded_token); } } catch(...) {}
     }
     void begin(Entry& e) {
-        e.loaded=true; e.loaded_at=lg_flyout::qms(); e.gave_up=false; e.restarts=0; e.presents=0; e.glass_ms=-1; e.native_why=nullptr; e.summarized=false; e.miss[0]=0; e.seen_open=false;
+        e.loaded=true; e.loaded_at=lg_flyout::qms(); e.gave_up=false; e.restarts=0; e.presents=0; e.glass_ms=-1; e.native_why=nullptr; e.summarized=false; e.miss[0]=0; e.seen_open=false; e.unplaced=false;
         e.ordinal=++openings_; quiet=e.ordinal>12;
     }
     void loaded(ToolTip const& tip) {
         Entry* e=find(tip); if(!e) return;
         if(allowed_) hide(*e,tip);
         begin(*e);
-        // The taskbar's own island's tooltips and the tray overflow flyout's (each window is placed from its
-        // island's): the others native. The overflow's is known only once the flyout glass has found it,
+        // The taskbar's own island's tooltips, the tray overflow flyout's and the window preview's (each window is placed from its
+        // island's): the others native. The last two are known only once their glass has found them,
         // so a tooltip of the first showing in an Explorer run stays native.
-        bool ours=false; e->island=nullptr;
+        bool ours=false; e->island=nullptr; e->preview=false;
         try { const auto root=tip.XamlRoot();
             if(taskbar_root_ && root==taskbar_root_) ours=true;
+            else if(const auto shown=lg_flyout::preview_island.get(); shown && root==shown) { ours=true; e->preview=true; }
             else { read_overflow(); if(overflow_root_ && root==overflow_root_) { ours=true; e->island=overflow_window_; } } } catch(...) {}
-        if(!ours) { e->gave_up=true; e->native_why=L"not on the taskbar's or the tray flyout's island"; reveal(*e); }
+        if(!ours) { e->gave_up=true; e->native_why=L"not on the taskbar's, the tray flyout's or the preview's island"; reveal(*e); }
         else if(e->island) lg_flyout::overflow_lend=true; // the flyout lends itself to the capture this tick (lend())
     }
     void unloaded(ToolTip const& tip) {
@@ -390,10 +397,11 @@ class Manager final {
     void summarize(Entry& e) noexcept {
         if(e.summarized || !e.ordinal) return; e.summarized=true;
         if(summaries>=3000) return; ++summaries;
-        try { wchar_t text[420]{};
+        try { wchar_t text[460]{};
             if(e.glass_ms>=0) swprintf_s(text,L"tip opening %u: glass %.1f ms after it was loaded, presents %u, rebuilds %u\n",e.ordinal,e.glass_ms,e.presents,e.restarts);
             else if(!e.seen_open) swprintf_s(text,L"tip opening %u: not shown by Windows (its popup never opened with a card), %.0f ms loaded\n",e.ordinal,e.left_at>e.loaded_at ? e.left_at-e.loaded_at : lg_flyout::qms()-e.loaded_at);
-            else swprintf_s(text,L"tip opening %u: native (%.40s%s%.300s), presents %u\n",e.ordinal,e.native_why ? e.native_why : L"no glass",e.miss[0] ? L": " : L"",e.miss,e.presents);
+            else if(e.unplaced) swprintf_s(text,L"tip opening %u: not shown by Windows (its window has no size: a window preview is up)\n",e.ordinal);
+            else swprintf_s(text,L"tip opening %u: native (%.70s%s%.300s), presents %u\n",e.ordinal,e.native_why ? e.native_why : L"no glass",e.miss[0] ? L": " : L"",e.miss,e.presents);
             lg_flyout::log(text); } catch(...) {}
     }
     bool any_surface() const { for(auto const& e:entries_) if(e->surface) return true; return false; }
@@ -415,6 +423,13 @@ class Manager final {
         DWORD pid{}; if(GetWindowThreadProcessId(x,&pid)!=GetCurrentThreadId() || pid!=GetCurrentProcessId() || !IsWindowVisible(x)) return false;
         DWORD cloaked{}; if(SUCCEEDED(DwmGetWindowAttribute(x,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked) return false;
         RECT r{}; return GetWindowRect(x,&r) && r.bottom-r.top<900 && r.right-r.left<1600; // a tray icon's tooltip of several lines: 252 px tall (S6)
+    }
+    // A tooltip of the taskbar's own island at its root's origin while a shown popup window of this thread has no size.
+    bool unplaced(Entry const& e,ToolTip const& tip) const noexcept {
+        if(e.island || e.preview) return false;
+        try { const auto p=tip.TransformToVisual(nullptr).TransformPoint({0,0}); if(p.X!=0 || p.Y!=0) return false; } catch(...) { return false; }
+        for(HWND x=FindWindowExW(nullptr,nullptr,lg_menu::popup_class,nullptr);x;x=FindWindowExW(nullptr,x,lg_menu::popup_class,nullptr)) { RECT r{}; if(small_popup(x) && GetWindowRect(x,&r) && IsRectEmpty(&r)) return true; }
+        return false;
     }
     // The tooltip's window: a small windowed popup of this thread, shown and not cloaked, the card's
     // size and at most 40 px more each way (the shadow room), not another tooltip's.
@@ -454,6 +469,33 @@ class Manager final {
             if(more) { swprintf_s(piece,L" +%u",more); wcsncat_s(e.miss,piece,_TRUNCATE); }
         } catch(...) {}
     }
+#ifdef LG_RUNTIME_INPUT_SURVEY
+    // The survey (2026-12-24): a shown tooltip with no window matched: its island, its popup, what it is on, and every
+    // visible window of the thread. No text is read.
+    void survey_miss(Entry const& e,ToolTip const& tip) const noexcept {
+        static unsigned done{}; if(done>=40) return; ++done;
+        auto name=[](UI::Xaml::DependencyObject const& o){ std::wstring t=o ? std::wstring(winrt::get_class_name(o)) : L"none"; if(auto f=o.try_as<UI::Xaml::FrameworkElement>()) if(!f.Name().empty()) t+=L"#"+std::wstring(f.Name()); return t; };
+        auto box=[](UI::Xaml::UIElement const& u){ const auto p=u.TransformToVisual(nullptr).TransformPoint({0,0}); const auto z=u.ActualSize(); wchar_t t[90]{}; swprintf_s(t,L" @%.1f,%.1f %.1fx%.1f",p.X,p.Y,z.x,z.y); return std::wstring(t); };
+        try {
+            const auto root=tip.XamlRoot(); wchar_t row[420]{};
+            swprintf_s(row,L"tip miss %u: root %s %.0fx%.0f scale %.2f content %.80s\n",e.ordinal,root==taskbar_root_ ? L"taskbar" : overflow_root_ && root==overflow_root_ ? L"overflow" : L"other",root.Size().Width,root.Size().Height,root.RasterizationScale(),name(root.Content()).c_str()); lg_flyout::log(row);
+            for(auto const& popup:UI::Xaml::Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
+                auto own=popup.Child().try_as<ToolTip>(); const auto o=popup.TransformToVisual(nullptr).TransformPoint({0,0});
+                swprintf_s(row,L"tip miss %u:  popup%s child %.80s offset %.1f,%.1f at %.1f,%.1f constrained %d (asked %d)\n",e.ordinal,own && own==tip ? L" (this)" : L"",name(popup.Child()).c_str(),popup.HorizontalOffset(),popup.VerticalOffset(),o.X,o.Y,popup.IsConstrainedToRootBounds(),popup.ShouldConstrainToRootBounds()); lg_flyout::log(row);
+            }
+            std::wstring line=L"tip miss "+std::to_wstring(e.ordinal)+L":  target "; auto target=tip.PlacementTarget(); line+=name(target); if(target) line+=box(target);
+            unsigned up=0; for(auto at=target ? UI::Xaml::Media::VisualTreeHelper::GetParent(target) : nullptr;at && up<14;at=UI::Xaml::Media::VisualTreeHelper::GetParent(at),++up) line+=L" < "+name(at);
+            lg_flyout::log(line+L"\n"); line=L"tip miss "+std::to_wstring(e.ordinal)+L":  tip parents"; up=0;
+            for(auto at=UI::Xaml::Media::VisualTreeHelper::GetParent(tip);at && up<10;at=UI::Xaml::Media::VisualTreeHelper::GetParent(at),++up) line+=L" < "+name(at);
+            lg_flyout::log(line+L"\n");
+        } catch(winrt::hresult_error const& x) { wchar_t row[120]{}; swprintf_s(row,L"tip miss %u: stopped 0x%08X\n",e.ordinal,unsigned(x.code())); lg_flyout::log(row); } catch(...) {}
+        for(HWND w=FindWindowExW(nullptr,nullptr,nullptr,nullptr);w;w=FindWindowExW(nullptr,w,nullptr,nullptr)) {
+            DWORD pid{}; const DWORD tid=GetWindowThreadProcessId(w,&pid); if(pid!=GetCurrentProcessId() || !IsWindowVisible(w)) continue;
+            RECT b{}; (void)GetWindowRect(w,&b); wchar_t cls[80]{}; GetClassNameW(w,cls,80); DWORD cloaked{}; (void)DwmGetWindowAttribute(w,DWMWA_CLOAKED,&cloaked,sizeof(cloaked)); if(cloaked) continue;
+            wchar_t row[200]{}; swprintf_s(row,L"tip miss %u:  window %.70s %ld,%ld %ldx%ld%s\n",e.ordinal,cls,b.left,b.top,b.right-b.left,b.bottom-b.top,tid==GetCurrentThreadId() ? L"" : L" (another thread)"); lg_flyout::log(row);
+        }
+    }
+#endif
     // A tooltip the style did not reach: among the taskbar root's open popups while a small popup
     // window of this thread is shown and no followed tooltip is.
     void scan() {
@@ -468,7 +510,7 @@ class Manager final {
                 const HWND island=which ? overflow_window_ : nullptr;
                 for(auto const& popup:UI::Xaml::Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
                     auto tip=popup.Child().try_as<ToolTip>(); if(!tip || !tip.IsLoaded()) continue;
-                    if(Entry* known=find(tip)) { if(!known->loaded) { begin(*known); known->island=island; } continue; }
+                    if(Entry* known=find(tip)) { if(!known->loaded) { begin(*known); known->island=island; known->preview=false; } continue; }
                     if(!make_room()) return;
                     auto e=std::make_unique<Entry>(); e->tip=winrt::make_weak(tip); begin(*e); e->island=island;
                     note(which ? L"a tray flyout tooltip the style did not reach found among the open popups" : L"a tooltip the style did not reach found among the open popups");
@@ -483,7 +525,7 @@ class Manager final {
             ensure_device();
             const auto began=lg_flyout::qms();
             // Waits up to 150 ms after the tooltip was loaded for its window's place; then centred.
-            e.surface=std::make_unique<Surface>(tip,window,island,device_,*cache_,policies,lg_flyout::qms()-e.loaded_at<150);
+            e.surface=std::make_unique<Surface>(tip,window,island,device_,*cache_,policies,lg_flyout::qms()-e.loaded_at<150,e.preview);
             if(e.island) e.surface->over_flyout();
             e.miss[0]=0; // made: an earlier try's reason no longer says why it is native, if it goes so
             wchar_t text[160]{}; swprintf_s(text,L"surface started in %.1f ms, %.1f ms after it was loaded",lg_flyout::qms()-began,lg_flyout::qms()-e.loaded_at); detail(text);
@@ -539,7 +581,11 @@ public:
             }
             if(e.gave_up) continue;
             // No glass 400 ms after it was loaded: the native tooltip shows.
-            if(lg_flyout::qms()-e.loaded_at>=400) { detail(L"no glass in 400 ms: native"); e.native_why=L"no glass in 400 ms"; e.gave_up=true; reveal(e); continue; }
+            if(lg_flyout::qms()-e.loaded_at>=400) { e.unplaced=unplaced(e,tip); if(!e.unplaced) detail(L"no glass in 400 ms: native"); e.native_why=L"no glass in 400 ms"; e.gave_up=true; reveal(e);
+#ifdef LG_RUNTIME_INPUT_SURVEY
+                survey_miss(e,tip);
+#endif
+                continue; }
             // A tray flyout tooltip's window is placed from the flyout's window; gone with it: native.
             if(e.island && !IsWindowVisible(e.island)) { e.native_why=L"its tray flyout closed"; e.gave_up=true; reveal(e); continue; }
             open(e,tip,e.island ? e.island : island,settings,policies);

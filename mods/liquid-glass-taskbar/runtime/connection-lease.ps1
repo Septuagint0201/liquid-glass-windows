@@ -40,11 +40,16 @@ function Start-LgDiagnosticsConnection {
 function Complete-LgDiagnosticsConnection {
     param([Parameter(Mandatory)]$Lease)
     if (!$Lease.Begun) { throw 'Diagnostics connection was not started' }
-    Remove-Item -LiteralPath $Lease.Marker -ErrorAction Stop
+    # Called only after a confirmed cleanup. The marker already gone (a clean-up of %TEMP% during the session, seen
+    # 2026-12-24) is what this is for, not a failure of the session.
+    try { Remove-Item -LiteralPath $Lease.Marker -ErrorAction Stop }
+    catch { if (Test-Path -LiteralPath $Lease.Marker) { throw } }
     $Lease.Begun = $false
 }
 function Exit-LgDiagnosticsConnection {
     param([Parameter(Mandatory)]$Lease)
-    # Never erase an unconfirmed marker merely because the controller exits.
+    # Never erase an unconfirmed marker merely because the controller exits; one that a clean-up of %TEMP% took during
+    # the session is put back, so that this Explorer is still not connected to again.
+    if ($Lease.Begun -and !(Test-Path -LiteralPath $Lease.Marker)) { try { [IO.File]::Open($Lease.Marker, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Dispose() } catch { } }
     $Lease.Mutex.ReleaseMutex(); $Lease.Mutex.Dispose()
 }

@@ -11,6 +11,9 @@ Since M4 S3 it also has a window mode, for Notification Center and Quick Setting
 Since M4 S7 the supervisor runs them too when started with `-AllowShellFlyouts`: one host each, so
 a fault in one leaves the others.
 
+Since 2026-12-26 the menus Start opens over itself (the power button's, its apps') have glass too: `start_menus.hpp`,
+docs/start-menus-2026-12-26.md.
+
 Test only: `--fault-test host` makes the host fail at its second opening, and `--fault-test tap`
 makes the TAP's thread fail at the second opening after the first connection (M4 S5: a Quick
 Settings fault leaves Notification Center, Start and Search running).

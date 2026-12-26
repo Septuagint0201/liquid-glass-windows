@@ -170,4 +170,25 @@ try {
     Check ($removed.Count -eq 2 -and $removed -contains $gone -and $removed -contains $other) 'the deleted names are returned'
     Check (@(Remove-LgStaleDiagnosticsMarkers -Directory $markers).Count -eq 0) 'a second pass deletes nothing'
 } finally { Remove-Item -LiteralPath $markers -Recurse -Force -ErrorAction SilentlyContinue }
+# ---- a session's own marker taken by a clean-up of %TEMP% while it runs (2026-12-24)
+$lease=$null
+try {
+    $lease=Enter-LgDiagnosticsConnection "test-$([guid]::NewGuid().ToString('N'))"
+    Start-LgDiagnosticsConnection $lease
+    Check (Test-Path -LiteralPath $lease.Marker) 'a started connection leaves its marker'
+    Remove-Item -LiteralPath $lease.Marker
+    $threw=$false; try { Complete-LgDiagnosticsConnection $lease } catch { $threw=$true }
+    Check (!$threw -and !$lease.Begun) 'a confirmed cleanup with the marker already gone is complete'
+    Start-LgDiagnosticsConnection $lease; Complete-LgDiagnosticsConnection $lease
+    Check (!(Test-Path -LiteralPath $lease.Marker)) 'a confirmed cleanup deletes the marker'
+    Start-LgDiagnosticsConnection $lease
+    $held=[IO.File]::Open($lease.Marker,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+    $threw=$false; try { Complete-LgDiagnosticsConnection $lease } catch { $threw=$true } finally { $held.Dispose() }
+    Check ($threw -and $lease.Begun) 'a marker that is there and cannot be deleted is still an error'
+    Remove-Item -LiteralPath $lease.Marker
+    Exit-LgDiagnosticsConnection $lease; $marker=$lease.Marker; $identity=[IO.Path]::GetFileNameWithoutExtension($marker).Substring('LiquidGlassDiagnostics-'.Length)
+    Check (Test-Path -LiteralPath $marker) 'an unconfirmed session puts its marker back as its controller exits'
+    $threw=$false; try { $again=Enter-LgDiagnosticsConnection $identity; Exit-LgDiagnosticsConnection $again } catch { $threw=$true }
+    Check $threw 'and a new connection is refused'
+} finally { if($lease){ Remove-Item -LiteralPath $lease.Marker -Force -ErrorAction SilentlyContinue } }
 "PASS runtime_always_on checks=$script:checks native_connections=0"

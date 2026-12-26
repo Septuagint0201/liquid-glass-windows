@@ -6,6 +6,26 @@ follow Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-26
+
+Glass behind Start's menus, and fixes for the window preview's tooltips, for a backdrop held still by an assistant's screen
+capture, and for stopping after `%TEMP%` was cleaned.
+
+### Added
+
+- The menu of Start's power button has glass, and so do the menus of the apps in Start (right-click). Start's account
+  card keeps Windows' own look.
+
+### Fixed
+
+- The tooltips of the taskbar's window preview (the full title of a window whose name is cut off) were Windows' own flat
+  cards. They have glass now, like the taskbar's other tooltips.
+- With `backdrop auto`, Codex's computer-use helper, which can keep a screen capture open for hours, was taken for a
+  screen recording and held the backdrop still. It no longer counts.
+- When `%TEMP%` was cleaned while the glass ran, stopping it reported a failed session, though it had stopped cleanly: its
+  marker file there was gone. A missing marker is no longer an error; after a session whose cleanup is not confirmed, the
+  marker is put back, so that a new session still does not connect to that Explorer.
+
 ## [0.3.2] - 2026-12-23
 
 Fixes for resolution changes and for Notification Center's corners.

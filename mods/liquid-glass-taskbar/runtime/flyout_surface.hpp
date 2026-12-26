@@ -81,6 +81,9 @@ inline uint64_t style_generation() { return generation_override ? *generation_ov
 // showed the scene behind the flyout through it (2026-12-02). While this is set the flyout's
 // glass keeps its last backdrop and the window is capture-visible; then it is excluded again and live.
 inline bool overflow_lend{};
+// The window preview's island (its XamlRoot), once the preview's glass has located it: its tooltips are the tooltip
+// manager's (tooltip_surface.hpp). The taskbar's thread only.
+inline winrt::weak_ref<winrt::Windows::UI::Xaml::XamlRoot> preview_island;
 inline bool overflow_lent{}; // the flyout's glass has done so (its window capture-visible now)
 // Milliseconds on the performance counter, for timing lines (diagnostic, 2026-11-18).
 inline double qms() { LARGE_INTEGER now{},rate{}; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&rate); return double(now.QuadPart)*1000.0/double(rate.QuadPart); }
@@ -1066,7 +1069,7 @@ class FlyoutManager final {
             { std::lock_guard lock(lg_flyout::registry.mutex); if(lg_flyout::registry.preview_found) seen=lg_flyout::registry.preview.get(); }
             if(!seen) return nullptr;
             top=seen.XamlRoot(); if(!top) return nullptr;
-            preview_top_=winrt::make_weak(top);
+            preview_top_=winrt::make_weak(top); lg_flyout::preview_island=preview_top_;
         }
         return find_preview_grid(top.Content(),14);
     }

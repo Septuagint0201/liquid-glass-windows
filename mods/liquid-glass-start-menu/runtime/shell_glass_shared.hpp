@@ -15,6 +15,12 @@ namespace lg_shell {
 // three notification banners at once, each a card of its own (2026-12-04: with two or three
 // banners up, only one had glass and the others stayed native).
 inline constexpr int max_islands=3;
+// The menus Start opens over itself, each in a window of its own (start_menus.hpp, 2026-12-26): two, a menu and a
+// submenu. TAP to host: the window's rectangle on the screen (physical px), the glass in it (left, top, width,
+// height, radius; DIP x100) and ordinal (0: none; a new rectangle has a new one); revision moves on after a change.
+// Host to TAP: the ordinal whose first glass frame is presented, or that it has no backdrop for.
+inline constexpr int max_menus=2;
+struct MenuGlass { volatile LONG ordinal,x,y,width,height,scale_percent,glass[5],revision; volatile LONG presented,refused; };
 struct IslandRect { volatile LONG x,y,width,height,radius_percent; };
 // The glass's shape (2026-11-21). Classic: the native corner. Round (the style's radius at
 // 24 or more): a larger corner, and the panel larger on each side by what its content at the
@@ -90,6 +96,10 @@ struct alignas(8) Channel {
     // measure made with the plan in force.
     volatile LONG need_plan[max_islands][4];
     volatile LONG need_stable;
+    // Start's menus. Host to TAP: menu_ready, 1 while Start is shown with its glass and the host has a backdrop;
+    // menu_exclude, 1 while that backdrop is live (a menu on the screen would be in it); menu_radius, the style's
+    // radius, DIP x100.
+    MenuGlass menu[max_menus]; volatile LONG menu_ready,menu_exclude,menu_radius;
 };
 // The two shell hosts. Start's frame is Border #AcrylicBorder in #RootContent, Search's is
 // Border #AppBorder in #BorderGrid (S1). SearchHost is suspended while Search is closed, so it is
@@ -150,6 +160,9 @@ struct Target {
     // is "Quick Settings" while closed and "Quick settings" while open, so it is found by its class (title empty).
     std::wstring_view window_class{L"Windows.UI.Core.CoreWindow"};
     std::wstring_view image_dir{L"\\windows\\systemapps\\"};
+    // menus (2026-12-26, Start): the target's menus get glass too, from a capture this much wider on each side (DIP),
+    // since a menu can reach past the panel.
+    float menus{};
     constexpr bool window_mode() const { return !cards[0].empty(); }
 };
 // Whether a name is one of a card's names ('|'-separated).
@@ -176,7 +189,7 @@ inline HWND find_window(Target const& target,DWORD pid=0) {
     }
     return any;
 }
-inline constexpr Target start_target{L"start",L"AcrylicBorder",L"Start",L"startmenuexperiencehost.exe",false,L""};
+inline constexpr Target start_target{.name=L"start",.frame=L"AcrylicBorder",.title=L"Start",.process=L"startmenuexperiencehost.exe",.attach_when_shown=false,.yields_to=L"",.menus=360.0F};
 inline constexpr Target search_target{L"search",L"AppBorder",L"Search",L"searchhost.exe",true,L"Start"};
 inline constexpr Target notifications_target{L"notifications",L"RootGrid",L"Notification Center",L"shellexperiencehost.exe",true,L"",
     {L"NotificationCenterGrid",L"CalendarCenterGrid"}};

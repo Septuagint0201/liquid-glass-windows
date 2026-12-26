@@ -39,6 +39,7 @@
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
+#include <winrt/Windows.UI.ViewManagement.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -220,8 +221,10 @@ double card_corner(X::FrameworkElement const& fe) {
     if(auto c=fe.try_as<X::Controls::Control>()) return c.CornerRadius().TopLeft;
     return 0;
 }
+struct StartMenus;
 // Everything below lives on the shell host's UI thread once made.
 struct Plane {
+    std::shared_ptr<StartMenus> menus;   // Start: the glass behind its menus (start_menus.hpp)
     // Frame mode: the acrylic border and its parent. Window mode: the cards, their saved
     // backgrounds, and the Grid the plane goes into.
     X::Controls::Border acrylic{nullptr}; X::Controls::Panel parent{nullptr};
@@ -1654,6 +1657,7 @@ void unshape(Plane& p) {
     p.shaped.clear(); p.pending.clear();
 }
 
+#include "start_menus.hpp"
 struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeServiceCallback2> {
     com_ptr<IXamlDiagnostics> diagnostics; com_ptr<IVisualTreeService3> service;
     std::mutex mutex; bool released{}; com_ptr<::IInspectable> border; std::array<com_ptr<::IInspectable>,lg_shell::max_islands> cards; ULONGLONG last{},found_at{};
@@ -1708,6 +1712,36 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
     }
     HRESULT __stdcall OnElementStateChanged(InstanceHandle,VisualElementState,LPCWSTR) noexcept override { return S_OK; }
 
+    // Survey (test only, 2026-12-26): what Start opens over itself (the power button's menu) in the next 60 s: each open
+    // popup of its XAML root once, 400 ms after it came, with its place in the window and any popup window of its own.
+    static void survey_popups(X::FrameworkElement const& frame,HWND window) {
+        struct Seen { std::vector<std::pair<X::UIElement,ULONGLONG>> popups; std::vector<X::UIElement> told; };
+        auto seen=std::make_shared<Seen>(); note(L"survey: watching Start's popups for 60 s");
+        for(const ULONGLONG end=GetTickCount64()+60000;GetTickCount64()<end;) {
+            auto action=frame.Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,[frame,seen,window]() {
+                try {
+                    auto root=frame.XamlRoot(); if(!root) return;
+                    for(auto const& popup:X::Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
+                        auto child=popup.Child(); if(!child || std::find(seen->told.begin(),seen->told.end(),child)!=seen->told.end()) continue;
+                        auto it=std::find_if(seen->popups.begin(),seen->popups.end(),[&](auto const& e){ return e.first==child; });
+                        if(it==seen->popups.end()) { seen->popups.push_back({child,GetTickCount64()}); continue; }
+                        if(GetTickCount64()-it->second<400) continue;
+                        seen->told.push_back(child);
+                        auto fe=child.try_as<X::FrameworkElement>(); const auto at=child.TransformToVisual(nullptr).TransformPoint({0,0});
+                        wchar_t a[400]; swprintf_s(a,L"survey popup: child %ls #%ls %.1fx%.1f at %.1f,%.1f in the window, offset %.1f,%.1f, constrained %d, light dismiss %d, theme %d",fe ? short_class(fe).c_str() : L"?",fe ? fe.Name().c_str() : L"",
+                            fe ? fe.ActualWidth() : 0.0,fe ? fe.ActualHeight() : 0.0,at.X,at.Y,popup.HorizontalOffset(),popup.VerticalOffset(),int(popup.ShouldConstrainToRootBounds()),int(popup.IsLightDismissEnabled()),fe ? int(fe.ActualTheme()) : -1); note(a);
+                        RECT w{}; GetWindowRect(window,&w); swprintf_s(a,L"survey popup: the window %ld,%ld..%ld,%ld",w.left,w.top,w.right,w.bottom); note(a);
+                        for(HWND x=FindWindowExW(nullptr,nullptr,L"Xaml_WindowedPopupClass",nullptr);x;x=FindWindowExW(nullptr,x,L"Xaml_WindowedPopupClass",nullptr)) {
+                            DWORD pid{}; GetWindowThreadProcessId(x,&pid); if(pid!=GetCurrentProcessId()) continue;
+                            RECT r{}; GetWindowRect(x,&r); swprintf_s(a,L"survey popup: a window of its own %ld,%ld..%ld,%ld visible %d",r.left,r.top,r.right,r.bottom,int(IsWindowVisible(x))); note(a); }
+                        int lines=0; if(fe) dump_layout(fe,fe,0,lines,160,40);
+                    }
+                } catch(...) { note(L"survey popups: an error"); }
+            });
+            action.wait_for(std::chrono::seconds(2)); Sleep(60);
+        }
+        note(L"survey: done with the popups");
+    }
     // Survey (test only): the frame's ancestors and its tree written to the notes on the UI thread, then the
     // connection ends (step 9) with nothing inserted.
     template<class Fail> static void survey_tree(com_ptr<ShellGlassTap> const& self,HWND window,Fail& fail_early) {
@@ -1733,6 +1767,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
             } catch(...) { note(L"survey stopped by an error"); }
             *done=true; });
         for(int i=0;i<200 && !*done;++i) Sleep(50);
+        if(std::wstring_view(self->target->name)==L"start") survey_popups(frame,window);
         fail_early(9,E_ABORT);
     }
     // What the host is told if this thread fails before the plane is in (it waits for the event).
@@ -1757,6 +1792,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
     }
     static void serve(com_ptr<ShellGlassTap> self,std::wstring data,Started& started) {
         const HANDLE section=HANDLE(field(data,L"section=")),event=HANDLE(field(data,L"event=")),surface=HANDLE(field(data,L"surface="));
+        const std::array<HANDLE,lg_shell::max_menus> menu_surfaces{HANDLE(field(data,L"menu0=")),HANDLE(field(data,L"menu1="))};
         // Test only (shell_glass_host --fault-test tap): this thread fails at the second opening.
         const bool fault_test=text_field(data,L"fault=")==L"1";
         auto channel=section ? static_cast<lg_shell::Channel*>(MapViewOfFile(section,FILE_MAP_READ|FILE_MAP_WRITE,0,0,sizeof(lg_shell::Channel))) : nullptr;
@@ -1793,6 +1829,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
         if(!window) { fail_early(3,HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE)); return; }
         auto plane=std::make_shared<Plane>(); plane->window_mode=window_mode; plane->channel=channel; plane->self=plane; plane->window=window;
         plane->plate_inbox=self->plate_inbox;   // the plates the shell reported while the TAP connected
+        if(target.menus>0 && menu_surfaces[0] && menu_surfaces[1]) { plane->menus=std::make_shared<StartMenus>(); plane->menus->channel=channel; plane->menus->handles=menu_surfaces; }
         plane->dump_layout=plane->qs_layout=std::wstring(target.name)==L"quicksettings";
         plane->nc=std::wstring_view(target.name)==L"notifications";
 #ifdef LG_SHELL_NC_DIAG
@@ -1862,6 +1899,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
             const auto at=plane->plane.TransformToVisual(nullptr).TransformPoint({0,0});
             if(plane->window_mode) islands();
             ch.frame_x=LONG(at.X*scale+0.5f); ch.frame_y=LONG(at.Y*scale+0.5f); InterlockedIncrement(&ch.frame_sequence);
+            if(plane->menus && plane->hidden) try { plane->menus->tick(plane->plane.XamlRoot(),plane->window); } catch(...) {}
             if(plane->window_mode) fit_region_soon(plane);
             if(plane->window_mode && !plane->plates.empty()) try { keep_plates(*plane); } catch(...) {}
             if(plane->nc) try { keep_list(*plane); } catch(...) {}
@@ -1921,6 +1959,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
                     }
                     try { layout(); } catch(...) {} });
                 plane->laid=plane->plane.LayoutUpdated([layout,plane](auto&&,auto&&){
+                    if(plane->menus && plane->tracking && plane->hidden) try { plane->menus->laid_out(plane->plane.XamlRoot()); } catch(...) {}
                     // XAML repeats layout while a pass changes it and gives up with a layout cycle
                     // (0x88000FA8, ShellExperienceHost ends) after a few hundred; our reactions to a pass
                     // must never feed that. Past 24 passes in one frame they wait for the next frame,
@@ -1985,6 +2024,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
                 }
                 if(hide && !p.hidden) set_covers(p,true); else if(!hide && p.hidden) set_covers(p,false);
             } else p.acrylic.Opacity(hide ? 0 : p.opacity);
+            if(!hide && p.menus) p.menus->end();
             if(!hide && p.hidden) unshape(p);
             p.hidden=hide;
             if(hide) p.dirty=true; // the loop below starts the first walk
@@ -2018,7 +2058,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
                 if(track && ++openings_seen==2 && fault_test) throw hresult_error(E_FAIL,L"fault test: the TAP's thread fails at the second opening");
                 on_ui([track,tick](Plane& p){
                     if(track && !p.tracking) { p.tracking=true; p.rendering=X::Media::CompositionTarget::Rendering([tick](auto&&,auto&&){ try { tick(); } catch(...) {} }); }
-                    else if(!track && p.tracking) { X::Media::CompositionTarget::Rendering(p.rendering); p.tracking=false; }
+                    else if(!track && p.tracking) { X::Media::CompositionTarget::Rendering(p.rendering); p.tracking=false; if(p.menus) p.menus->end(); }
                 });
             }
             if(const LONG hide=ch.hide_native; hide!=hide_seen) {
@@ -2071,6 +2111,7 @@ struct ShellGlassTap:implements<ShellGlassTap,IObjectWithSite,IVisualTreeService
             if(p.region_ours) { RECT box{};
                 if(GetWindowRgnBox(window,&box)!=ERROR && EqualRect(&box,&p.our_box)) if(HRGN r=CreateRectRgn(p.native_box.left,p.native_box.top,p.native_box.right,p.native_box.bottom)) { if(!SetWindowRgn(window,r,TRUE)) DeleteObject(r); }
                 p.region_ours=false; }
+            if(p.menus) p.menus->end();
             if(excluded) SetWindowDisplayAffinity(window,WDA_NONE);
             if(p.tracking) { X::Media::CompositionTarget::Rendering(p.rendering); p.tracking=false; }
             if(p.hidden) set_native(p,false);
